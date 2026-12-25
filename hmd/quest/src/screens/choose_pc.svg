@@ -1,0 +1,17 @@
+<text x="600" y="197.4" font-size="44" font-weight="700" fill="#f3f1ea" text-anchor="middle">Choose your PC</text>
+<text x="600" y="239.2" font-size="22" fill="#b9bccb" text-anchor="middle">Pick a PC running yumeVR, then press Connect.</text>
+
+<rect id="other-computer" x="338" y="303.5" width="250" height="250" fill="#30344a"/>
+<path transform="translate(425 362.5)" d="M38 10 V66 M10 38 H66" stroke="#aab0cc" stroke-width="8"/>
+<text x="463" y="487.4" font-size="24" font-weight="500" fill="#d5d7e2" text-anchor="middle">Other computer</text>
+
+<rect x="614.5" y="306" width="245" height="245" fill="#47507c" stroke="#f3f1ea" stroke-width="5"/>
+<g transform="translate(691 362.5)" fill="#f3f1ea">
+  <rect x="2" y="2" width="88" height="58" rx="5"/>
+  <rect x="24" y="68" width="44" height="7" rx="3.5"/>
+  <path d="M52 14 A17 17 0 1 0 63 36 A14 14 0 0 1 52 14 Z" fill="#47507c"/>
+</g>
+<text x="737" y="487.4" font-size="24" font-weight="600" fill="#f3f1ea" text-anchor="middle">{pc}</text>
+
+<rect id="connect" x="410" y="612" width="380" height="76" fill="#aebcff"/>
+<text x="600" y="659.8" font-size="28" font-weight="700" fill="#171a2b" text-anchor="middle">Connect</text>

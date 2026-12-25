@@ -12,6 +12,7 @@ glam = "0.34"
 glow = "0.18"
 khronos-egl = { version = "6", features = ["static", "no-pkg-config"] }
 openxr = "0.23"
+resvg = { version = "0.51", default-features = false, features = ["fontdb"] }
 
 # Its own workspace, so the PC crates never need the Android tools.
 [workspace]

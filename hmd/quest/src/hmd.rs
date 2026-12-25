@@ -1,9 +1,11 @@
 //! Talks to the HMD through OpenXR.
 
+use crate::controllers::{Controllers, Pointer};
 use crate::eye_screen::EyeScreen;
 use crate::graphics::Graphics;
 use crate::scene::Scene;
 use android_activity::AndroidApp;
+use glam::{Mat4, Quat, Vec3};
 use openxr as xr;
 use std::error::Error;
 
@@ -17,9 +19,19 @@ pub enum HmdStatus {
     Closed,
 }
 
+/// One picture to draw: when it shows, and where everything will be at that moment.
+pub struct Frame {
+    display_time: xr::Time,
+    /// Empty while there is nothing to draw.
+    pub eyes: Vec<xr::View>,
+    pub pointers: Vec<Pointer>,
+    pub menu_button_is_held: bool,
+}
+
 pub struct Hmd {
     status: HmdStatus,
-    eyes: Vec<EyeScreen>,
+    eye_screens: Vec<EyeScreen>,
+    controllers: Controllers,
     floor: xr::Space,
     frame_waiter: xr::FrameWaiter,
     frame_stream: xr::FrameStream<xr::OpenGlEs>,
@@ -49,9 +61,9 @@ impl Hmd {
         let floor =
             session.create_reference_space(xr::ReferenceSpaceType::STAGE, xr::Posef::IDENTITY)?;
 
-        let mut eyes = Vec::new();
+        let mut eye_screens = Vec::new();
         for size in instance.enumerate_view_configuration_views(system, TWO_EYES)? {
-            eyes.push(EyeScreen::new(
+            eye_screens.push(EyeScreen::new(
                 &session,
                 &graphics.gl,
                 size.recommended_image_rect_width,
@@ -61,7 +73,8 @@ impl Hmd {
 
         Ok(Hmd {
             status: HmdStatus::Waiting,
-            eyes,
+            eye_screens,
+            controllers: Controllers::new(&instance, &session)?,
             floor,
             frame_waiter,
             frame_stream,
@@ -96,33 +109,49 @@ impl Hmd {
         Ok(self.status)
     }
 
-    pub fn draw_frame(&mut self, gl: &glow::Context, scene: &Scene) -> Result<(), Box<dyn Error>> {
-        // Waits for the HMD's next frame, so the loop runs at its refresh rate.
-        let frame = self.frame_waiter.wait()?;
-        let display_time = frame.predicted_display_time;
+    /// Waits for the HMD's next frame, so the loop runs at its refresh rate.
+    pub fn start_frame(&mut self) -> xr::Result<Frame> {
+        let state = self.frame_waiter.wait()?;
+        let display_time = state.predicted_display_time;
         self.frame_stream.begin()?;
 
-        let views = if frame.should_render {
-            self.find_eyes(display_time)?
-        } else {
-            Vec::new()
-        };
-        if views.is_empty() {
-            self.frame_stream.end(display_time, HIDE_THE_ROOM, &[])?;
-            return Ok(());
+        self.controllers.update(&self.session)?;
+        Ok(Frame {
+            display_time,
+            eyes: if state.should_render {
+                self.find_eyes(display_time)?
+            } else {
+                Vec::new()
+            },
+            pointers: self
+                .controllers
+                .pointers(&self.session, &self.floor, display_time)?,
+            menu_button_is_held: self.controllers.menu_button_is_held(&self.session)?,
+        })
+    }
+
+    pub fn finish_frame(
+        &mut self,
+        gl: &glow::Context,
+        frame: &Frame,
+        scene: &Scene,
+    ) -> xr::Result<()> {
+        if frame.eyes.is_empty() {
+            return self
+                .frame_stream
+                .end(frame.display_time, HIDE_THE_ROOM, &[]);
         }
 
         let mut pictures = Vec::new();
-        for (eye, view) in self.eyes.iter_mut().zip(&views) {
-            eye.draw(gl, scene, view)?;
-            pictures.push(eye.picture(view));
+        for (screen, eye) in self.eye_screens.iter_mut().zip(&frame.eyes) {
+            screen.draw(gl, scene, eye)?;
+            pictures.push(screen.picture(eye));
         }
         let layer = xr::CompositionLayerProjection::new()
             .space(&self.floor)
             .views(&pictures);
         self.frame_stream
-            .end(display_time, HIDE_THE_ROOM, &[&layer])?;
-        Ok(())
+            .end(frame.display_time, HIDE_THE_ROOM, &[&layer])
     }
 
     /// Where each eye will be when the frame shows. Empty while the HMD can't find itself in the room.
@@ -137,6 +166,16 @@ impl Hmd {
             Ok(Vec::new())
         }
     }
+}
+
+/// Turns a position and direction from OpenXR into a matrix.
+pub fn place_of(pose: xr::Posef) -> Mat4 {
+    let position = pose.position;
+    let rotation = pose.orientation;
+    Mat4::from_rotation_translation(
+        Quat::from_xyzw(rotation.x, rotation.y, rotation.z, rotation.w),
+        Vec3::new(position.x, position.y, position.z),
+    )
 }
 
 fn create_instance(app: &AndroidApp) -> Result<xr::Instance, Box<dyn Error>> {

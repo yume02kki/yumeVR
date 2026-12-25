@@ -1,0 +1,14 @@
+<text x="600" y="257.4" font-size="44" font-weight="700" fill="#f3f1ea" text-anchor="middle">Can't reach {pc}</text>
+<text x="600" y="299.2" font-size="22" fill="#b9bccb" text-anchor="middle">Check these two on your PC:</text>
+
+<rect x="320" y="370.5" width="560" height="80" fill="#30344a"/>
+<text x="348" y="419.6" font-size="26" fill="#f3f1ea">yume-server is running</text>
+
+<rect x="320" y="466.5" width="560" height="80" fill="#30344a"/>
+<text x="348" y="515.6" font-size="26" fill="#f3f1ea">It's on the same network as this HMD</text>
+
+<rect id="leave" x="270" y="612" width="260" height="76" fill="#3a3f58"/>
+<text x="400" y="659.1" font-size="26" font-weight="600" fill="#f3f1ea" text-anchor="middle">Back</text>
+
+<rect id="connect" x="550" y="612" width="380" height="76" fill="#aebcff"/>
+<text x="740" y="659.8" font-size="28" font-weight="700" fill="#171a2b" text-anchor="middle">Try again</text>

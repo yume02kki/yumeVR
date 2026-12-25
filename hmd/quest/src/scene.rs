@@ -1,34 +1,70 @@
-//! The room you see: a checkered floor with a colored cube on each side of you.
+//! What you see: a dark floor, the menu's window, and a ray from each controller.
 
+use crate::block::{Block, BlockPainter};
+use crate::controllers::Pointer;
+use crate::hmd::{Frame, place_of};
+use crate::menu::Menu;
+use crate::window::{Hit, Window};
 use glam::{Mat4, Vec3, vec3};
 use glow::HasContext;
+use std::error::Error;
 
-const SKY: Vec3 = vec3(0.02, 0.03, 0.08);
-const LIGHT_TILE: Vec3 = vec3(0.30, 0.30, 0.35);
-const DARK_TILE: Vec3 = vec3(0.10, 0.10, 0.13);
+const SKY: Vec3 = vec3(0.003, 0.004, 0.006);
+const LIGHT_TILE: Vec3 = vec3(0.025, 0.028, 0.050);
+const DARK_TILE: Vec3 = vec3(0.008, 0.009, 0.017);
+const CONTROLLER: Vec3 = vec3(0.65, 0.65, 0.62);
+const RAY: Vec3 = vec3(0.90, 0.88, 0.82);
+
 const FLOOR_RADIUS: i32 = 5;
-
-struct Block {
-    center: Vec3,
-    size: Vec3,
-    color: Vec3,
-}
+const RAY_LENGTH: f32 = 1.0;
+const RAY_THICKNESS: f32 = 0.003;
+const DOT_SIZE: f32 = 0.012;
 
 pub struct Scene {
-    blocks: Vec<Block>,
-    program: glow::Program,
-    cube: glow::VertexArray,
+    painter: BlockPainter,
+    floor: Vec<Block>,
+    pointers: Vec<Block>,
+    menu: Menu,
+    window: Window,
+    window_has_a_place: bool,
 }
 
 impl Scene {
-    pub fn new(gl: &glow::Context) -> Result<Scene, String> {
-        let mut blocks = floor_tiles();
-        blocks.extend(cubes_around_you());
+    pub fn new(gl: &glow::Context) -> Result<Scene, Box<dyn Error>> {
+        let menu = Menu::new();
         Ok(Scene {
-            blocks,
-            program: create_program(gl)?,
-            cube: create_cube(gl)?,
+            painter: BlockPainter::new(gl)?,
+            floor: floor_tiles(),
+            pointers: Vec::new(),
+            window: Window::new(gl, menu.svg())?,
+            menu,
+            window_has_a_place: false,
         })
+    }
+
+    pub fn update(&mut self, gl: &glow::Context, frame: &Frame) -> Result<(), Box<dyn Error>> {
+        self.menu.update_menu_button(frame.menu_button_is_held);
+        self.menu.play_the_pc();
+        self.place_window(frame);
+
+        self.pointers.clear();
+        for pointer in &frame.pointers {
+            let hit = if self.menu.is_open() {
+                self.window.hit_from(pointer.place)
+            } else {
+                None
+            };
+            self.pointers.extend(blocks_of(pointer, &hit));
+
+            if let Some(hit) = hit
+                && pointer.trigger_just_pulled
+                && let Some(button) = self.window.button_at(hit.spot)
+            {
+                self.menu.press(button);
+            }
+        }
+
+        self.window.show(gl, self.menu.svg())
     }
 
     pub fn draw(&self, gl: &glow::Context, camera: Mat4) {
@@ -36,30 +72,23 @@ impl Scene {
             gl.enable(glow::DEPTH_TEST);
             gl.clear_color(SKY.x, SKY.y, SKY.z, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-
-            gl.use_program(Some(self.program));
-            gl.bind_vertex_array(Some(self.cube));
-            let camera_slot = gl.get_uniform_location(self.program, "camera");
-            gl.uniform_matrix_4_f32_slice(camera_slot.as_ref(), false, &camera.to_cols_array());
-
-            for block in &self.blocks {
-                self.set_vec3(gl, "center", block.center);
-                self.set_vec3(gl, "size", block.size);
-                self.set_vec3(gl, "color", block.color);
-                gl.draw_elements(
-                    glow::TRIANGLES,
-                    CUBE_TRIANGLES.len() as i32,
-                    glow::UNSIGNED_BYTE,
-                    0,
-                );
-            }
+        }
+        self.painter.draw(gl, camera, &self.floor);
+        self.painter.draw(gl, camera, &self.pointers);
+        if self.menu.is_open() {
+            self.window.draw(gl, camera);
         }
     }
 
-    fn set_vec3(&self, gl: &glow::Context, name: &str, value: Vec3) {
-        unsafe {
-            let slot = gl.get_uniform_location(self.program, name);
-            gl.uniform_3_f32(slot.as_ref(), value.x, value.y, value.z);
+    /// The window stays where it opened, so you can look around it.
+    fn place_window(&mut self, frame: &Frame) {
+        if !self.menu.is_open() {
+            self.window_has_a_place = false;
+        } else if !self.window_has_a_place
+            && let Some(eye) = frame.eyes.first()
+        {
+            self.window.move_in_front_of(place_of(eye.pose));
+            self.window_has_a_place = true;
         }
     }
 }
@@ -69,9 +98,9 @@ fn floor_tiles() -> Vec<Block> {
     for x in -FLOOR_RADIUS..FLOOR_RADIUS {
         for z in -FLOOR_RADIUS..FLOOR_RADIUS {
             let is_light = (x + z) % 2 == 0;
+            let center = vec3(x as f32 + 0.5, -0.05, z as f32 + 0.5);
             tiles.push(Block {
-                center: vec3(x as f32 + 0.5, -0.05, z as f32 + 0.5),
-                size: vec3(1.0, 0.1, 1.0),
+                place: Mat4::from_translation(center) * Mat4::from_scale(vec3(1.0, 0.1, 1.0)),
                 color: if is_light { LIGHT_TILE } else { DARK_TILE },
             });
         }
@@ -79,90 +108,31 @@ fn floor_tiles() -> Vec<Block> {
     tiles
 }
 
-/// One on each side, because we don't know which way you face when the app opens.
-fn cubes_around_you() -> Vec<Block> {
-    let red = cube(vec3(0.0, 1.2, -2.0), vec3(0.8, 0.1, 0.1));
-    let green = cube(vec3(2.0, 1.2, 0.0), vec3(0.1, 0.6, 0.2));
-    let blue = cube(vec3(0.0, 1.2, 2.0), vec3(0.1, 0.3, 0.9));
-    let yellow = cube(vec3(-2.0, 1.2, 0.0), vec3(0.9, 0.6, 0.1));
-    vec![red, green, blue, yellow]
-}
+/// The controller, its ray, and a dot where the ray meets the window.
+fn blocks_of(pointer: &Pointer, hit: &Option<Hit>) -> Vec<Block> {
+    let position = pointer.place.w_axis.truncate();
+    let ray_length = match hit {
+        Some(hit) => hit.point.distance(position),
+        None => RAY_LENGTH,
+    };
+    let ray_center = Mat4::from_translation(vec3(0.0, 0.0, -ray_length / 2.0));
+    let ray_size = Mat4::from_scale(vec3(RAY_THICKNESS, RAY_THICKNESS, ray_length));
 
-fn cube(center: Vec3, color: Vec3) -> Block {
-    Block {
-        center,
-        size: Vec3::splat(0.4),
-        color,
+    let mut blocks = vec![
+        Block {
+            place: pointer.place * Mat4::from_scale(vec3(0.04, 0.03, 0.12)),
+            color: CONTROLLER,
+        },
+        Block {
+            place: pointer.place * ray_center * ray_size,
+            color: RAY,
+        },
+    ];
+    if let Some(hit) = hit {
+        blocks.push(Block {
+            place: Mat4::from_translation(hit.point) * Mat4::from_scale(Vec3::splat(DOT_SIZE)),
+            color: RAY,
+        });
     }
+    blocks
 }
-
-/// Copies the cube's corners and triangles to the GPU.
-fn create_cube(gl: &glow::Context) -> Result<glow::VertexArray, String> {
-    let corner_bytes: Vec<u8> = CUBE_CORNERS
-        .iter()
-        .flat_map(|number| number.to_ne_bytes())
-        .collect();
-    unsafe {
-        let cube = gl.create_vertex_array()?;
-        gl.bind_vertex_array(Some(cube));
-
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(gl.create_buffer()?));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &corner_bytes, glow::STATIC_DRAW);
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 0, 0);
-
-        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(gl.create_buffer()?));
-        gl.buffer_data_u8_slice(
-            glow::ELEMENT_ARRAY_BUFFER,
-            &CUBE_TRIANGLES,
-            glow::STATIC_DRAW,
-        );
-        Ok(cube)
-    }
-}
-
-fn create_program(gl: &glow::Context) -> Result<glow::Program, String> {
-    unsafe {
-        let program = gl.create_program()?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, include_str!("block.vert")),
-            (glow::FRAGMENT_SHADER, include_str!("block.frag")),
-        ] {
-            let shader = gl.create_shader(kind)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                return Err(gl.get_shader_info_log(shader));
-            }
-            gl.attach_shader(program, shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            return Err(gl.get_program_info_log(program));
-        }
-        Ok(program)
-    }
-}
-
-#[rustfmt::skip]
-const CUBE_CORNERS: [f32; 24] = [
-    -0.5, -0.5, -0.5,
-     0.5, -0.5, -0.5,
-     0.5,  0.5, -0.5,
-    -0.5,  0.5, -0.5,
-    -0.5, -0.5,  0.5,
-     0.5, -0.5,  0.5,
-     0.5,  0.5,  0.5,
-    -0.5,  0.5,  0.5,
-];
-
-/// Two triangles for each of the six sides. The numbers are rows in CUBE_CORNERS.
-#[rustfmt::skip]
-const CUBE_TRIANGLES: [u8; 36] = [
-    0, 1, 2,  0, 2, 3,
-    4, 5, 6,  4, 6, 7,
-    0, 1, 5,  0, 5, 4,
-    3, 2, 6,  3, 6, 7,
-    0, 3, 7,  0, 7, 4,
-    1, 2, 6,  1, 6, 5,
-];

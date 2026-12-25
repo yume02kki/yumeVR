@@ -1,6 +1,12 @@
 # yume-quest
 
-The Quest app. For now it opens and shows a simple scene that follows your head: a checkered floor with four colored cubes around you. It has no networking and uses no other yumeVR module.
+The Quest app. It opens a floating menu where you choose a PC, connect, see the PIN and disconnect. Point a controller at a button and pull the trigger.
+
+There is no networking yet, so the PC, the PIN and the numbers are examples. The app plays the PC's part:
+
+- **Connect** shows the PIN and connects by itself after a few seconds.
+- **Other computer** shows the PIN too, but nothing ever answers.
+- **Back to the game** closes the menu. Hold the menu button on the left controller to open it again.
 
 ## Tools
 
@@ -43,8 +49,17 @@ adb logcat -s RustStdoutStderr
 | File | Its one job |
 |---|---|
 | `src/lib.rs` | Starts everything and runs the main loop |
+| `src/scene.rs` | What you see: the floor, the window and the controllers' rays |
+| `src/menu.rs` | Which screen the menu shows, and what its buttons do |
+| `src/screens/` | How each screen looks. They are SVG files, and `window.svg` goes around the others |
+| `src/drawing.rs` | Turns a screen into pixels, and finds the button at a spot |
+| `src/window.rs` | The floating window: where it is, and where a ray meets it |
+| `src/controllers.rs` | Where the controllers point and what you press |
 | `src/hmd.rs` | Talks to the HMD through OpenXR |
 | `src/eye_screen.rs` | Draws one eye's picture, with a camera that matches the eye |
-| `src/scene.rs` | The floor and cubes |
+| `src/block.rs` | Draws colored blocks |
+| `src/shader.rs` | Loads the small programs that run on the GPU |
 | `src/graphics.rs` | Starts OpenGL ES |
 | `AndroidManifest.xml` | Tells the Quest that this is a VR app |
+
+The menu's font is [Figtree](https://github.com/erikdkennedy/figtree). Its license is in `fonts/OFL.txt`.

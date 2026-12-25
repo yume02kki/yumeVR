@@ -1,8 +1,9 @@
 //! One eye: the images it draws into, and the camera that matches how that eye sees.
 
+use crate::hmd::place_of;
 use crate::scene::Scene;
+use glam::Mat4;
 use glam::camera::rh::proj::opengl::frustum;
-use glam::{Mat4, Quat, Vec3};
 use glow::HasContext;
 use openxr as xr;
 use std::error::Error;
@@ -116,13 +117,7 @@ fn create_framebuffer(
 
 /// Turns a point in the room into a point on this eye's screen.
 fn camera(view: &xr::View) -> Mat4 {
-    let position = view.pose.position;
-    let rotation = view.pose.orientation;
-    let eye_in_room = Mat4::from_rotation_translation(
-        Quat::from_xyzw(rotation.x, rotation.y, rotation.z, rotation.w),
-        Vec3::new(position.x, position.y, position.z),
-    );
-    let room_seen_from_eye = eye_in_room.inverse();
+    let room_seen_from_eye = place_of(view.pose).inverse();
 
     // Each eye sees farther to its own side, so the four angles differ.
     let lens = frustum(

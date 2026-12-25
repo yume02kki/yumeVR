@@ -1,0 +1,10 @@
+<text x="600" y="197.4" font-size="44" font-weight="700" fill="#f3f1ea" text-anchor="middle">Type this PIN on your PC</text>
+<text x="600" y="239.2" font-size="22" fill="#b9bccb" text-anchor="middle">You only do this the first time.</text>
+
+<rect x="260" y="297" width="680" height="190" fill="#aebcff"/>
+<text x="600" y="436.8" font-size="128" font-weight="700" letter-spacing="44" fill="#171a2b" text-anchor="middle">{pin}</text>
+
+<text x="600" y="561.9" font-size="24" fill="#d5d7e2" text-anchor="middle">Waiting for {pc}…</text>
+
+<rect id="leave" x="470" y="620" width="260" height="68" fill="#3a3f58"/>
+<text x="600" y="662.4" font-size="24" font-weight="600" fill="#f3f1ea" text-anchor="middle">Cancel</text>

@@ -1,0 +1,21 @@
+<text x="600" y="197.4" font-size="44" font-weight="700" fill="#f3f1ea" text-anchor="middle">Connected to {pc}</text>
+<text x="600" y="239.2" font-size="22" fill="#b9bccb" text-anchor="middle">Hold the menu button to open this during a game.</text>
+
+<!-- Example numbers, until the app streams from a PC. -->
+<rect x="261" y="353.5" width="210" height="150" fill="#30344a"/>
+<text x="366" y="427.7" font-size="52" font-weight="700" fill="#f3f1ea" text-anchor="middle">90</text>
+<text x="366" y="468.5" font-size="20" fill="#c3c6d4" text-anchor="middle">frames a second</text>
+
+<rect x="495" y="353.5" width="210" height="150" fill="#30344a"/>
+<text x="600" y="427.7" font-size="52" font-weight="700" fill="#f3f1ea" text-anchor="middle">38 ms</text>
+<text x="600" y="468.5" font-size="20" fill="#c3c6d4" text-anchor="middle">delay</text>
+
+<rect x="729" y="353.5" width="210" height="150" fill="#30344a"/>
+<text x="834" y="427.7" font-size="52" font-weight="700" fill="#f3f1ea" text-anchor="middle">0%</text>
+<text x="834" y="468.5" font-size="20" fill="#c3c6d4" text-anchor="middle">packets lost</text>
+
+<rect id="leave" x="270" y="612" width="260" height="76" fill="#3a3f58"/>
+<text x="400" y="659.1" font-size="26" font-weight="600" fill="#f3f1ea" text-anchor="middle">Disconnect</text>
+
+<rect id="back-to-game" x="550" y="612" width="380" height="76" fill="#aebcff"/>
+<text x="740" y="659.8" font-size="28" font-weight="700" fill="#171a2b" text-anchor="middle">Back to the game</text>
