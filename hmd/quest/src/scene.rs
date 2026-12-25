@@ -128,8 +128,8 @@ impl Scene {
         let Some(decoder) = &mut self.decoder else {
             return Ok(());
         };
-        for (counter, frame) in &frames {
-            decoder.add(*counter, frame)?;
+        for (counter, frame) in frames {
+            decoder.add(counter, frame)?;
         }
         if let Some(picture) = decoder.newest_picture()? {
             self.pc.a_picture_is_shown(picture.head);

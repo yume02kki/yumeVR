@@ -14,6 +14,8 @@ use yume_protocol::Vibration;
 
 /// Left and right, like the hands of a Pointer.
 const MODELS: [&str; 2] = ["/model_fb/controller/left", "/model_fb/controller/right"];
+/// The PC sends this many pictures a second, so the HMD should show as many.
+const PC_FRAMES_PER_SECOND: f32 = 90.0;
 const TWO_EYES: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 /// The Quest shows the room as a layer of its own, so nothing needs to shine through.
 const NOTHING_SHINES_THROUGH: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
@@ -125,6 +127,7 @@ impl Hmd {
                     self.session.begin(TWO_EYES)?;
                     self.status = HmdStatus::Showing;
                 }
+                xr::SessionState::FOCUSED => self.match_the_pc_frame_rate(),
                 xr::SessionState::STOPPING => {
                     self.session.end()?;
                     self.status = HmdStatus::Waiting;
@@ -136,6 +139,19 @@ impl Hmd {
             }
         }
         Ok(self.status)
+    }
+
+    /// A Quest starts at 72 pictures a second, and only listens to this once it is showing.
+    fn match_the_pc_frame_rate(&self) {
+        if self.instance.exts().fb_display_refresh_rate.is_none() {
+            return;
+        }
+        if let Err(error) = self
+            .session
+            .request_display_refresh_rate(PC_FRAMES_PER_SECOND)
+        {
+            eprintln!("the HMD keeps its own refresh rate: {error}");
+        }
     }
 
     /// Waits for the HMD's next frame, so the loop runs at its refresh rate.
@@ -312,6 +328,7 @@ fn create_instance(app: &AndroidApp) -> Result<xr::Instance, Box<dyn Error>> {
     let offered = openxr.enumerate_extensions()?;
     extensions.fb_passthrough = offered.fb_passthrough;
     extensions.fb_render_model = offered.fb_render_model;
+    extensions.fb_display_refresh_rate = offered.fb_display_refresh_rate;
 
     let app_info = xr::ApplicationInfo {
         application_name: "yume-quest",
