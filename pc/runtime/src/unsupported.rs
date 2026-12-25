@@ -8,13 +8,6 @@ pub fn stub_for(name: &str) -> Option<Stub> {
         "xrResultToString" => result_to_string,
         "xrStructureTypeToString" => structure_type_to_string,
         "xrGetReferenceSpaceBoundsRect" => get_reference_space_bounds_rect,
-        "xrEnumerateSwapchainFormats" => enumerate_swapchain_formats,
-        "xrCreateSwapchain" => create_swapchain,
-        "xrDestroySwapchain" => destroy_swapchain,
-        "xrEnumerateSwapchainImages" => enumerate_swapchain_images,
-        "xrAcquireSwapchainImage" => acquire_swapchain_image,
-        "xrWaitSwapchainImage" => wait_swapchain_image,
-        "xrReleaseSwapchainImage" => release_swapchain_image,
         "xrGetCurrentInteractionProfile" => get_current_interaction_profile,
         "xrEnumerateBoundSourcesForAction" => enumerate_bound_sources_for_action,
         "xrGetInputSourceLocalizedName" => get_input_source_localized_name,
@@ -40,34 +33,6 @@ extern "system" fn structure_type_to_string() -> xr::Result {
 
 extern "system" fn get_reference_space_bounds_rect() -> xr::Result {
     not_built("xrGetReferenceSpaceBoundsRect")
-}
-
-extern "system" fn enumerate_swapchain_formats() -> xr::Result {
-    not_built("xrEnumerateSwapchainFormats")
-}
-
-extern "system" fn create_swapchain() -> xr::Result {
-    not_built("xrCreateSwapchain")
-}
-
-extern "system" fn destroy_swapchain() -> xr::Result {
-    not_built("xrDestroySwapchain")
-}
-
-extern "system" fn enumerate_swapchain_images() -> xr::Result {
-    not_built("xrEnumerateSwapchainImages")
-}
-
-extern "system" fn acquire_swapchain_image() -> xr::Result {
-    not_built("xrAcquireSwapchainImage")
-}
-
-extern "system" fn wait_swapchain_image() -> xr::Result {
-    not_built("xrWaitSwapchainImage")
-}
-
-extern "system" fn release_swapchain_image() -> xr::Result {
-    not_built("xrReleaseSwapchainImage")
 }
 
 extern "system" fn get_current_interaction_profile() -> xr::Result {
@@ -96,7 +61,7 @@ mod tests {
 
     #[test]
     fn a_call_that_is_not_built_returns_an_error() {
-        let stub = stub_for("xrCreateSwapchain").unwrap();
+        let stub = stub_for("xrApplyHapticFeedback").unwrap();
 
         assert_eq!(stub(), xr::Result::ERROR_FUNCTION_UNSUPPORTED);
     }

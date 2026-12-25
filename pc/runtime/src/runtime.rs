@@ -4,6 +4,7 @@ use crate::log::log;
 use crate::paths::Paths;
 use crate::pose_math::from_common;
 use crate::spaces::{Origin, Space, locate};
+use crate::swapchains::{LayerView, Swapchain, SwapchainRequest, check_request};
 use openxr_sys as xr;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -49,6 +50,7 @@ struct Instance {
 struct Session {
     handle: u64,
     spaces: Vec<Space>,
+    swapchains: Vec<Swapchain>,
     action_sets_attached: bool,
     state: xr::SessionState,
     running: bool,
@@ -82,6 +84,20 @@ impl Instance {
         };
         match session.spaces.iter().find(|known| known.handle == space) {
             Some(found) => Ok(*found),
+            None => Err(xr::Result::ERROR_HANDLE_INVALID),
+        }
+    }
+
+    fn swapchain(&mut self, swapchain: u64) -> Result<&mut Swapchain, xr::Result> {
+        let Some(session) = &mut self.session else {
+            return Err(xr::Result::ERROR_HANDLE_INVALID);
+        };
+        let found = session
+            .swapchains
+            .iter_mut()
+            .find(|known| known.handle == swapchain);
+        match found {
+            Some(found) => Ok(found),
             None => Err(xr::Result::ERROR_HANDLE_INVALID),
         }
     }
@@ -260,6 +276,7 @@ impl Runtime {
         existing.session = Some(Session {
             handle,
             spaces: Vec::new(),
+            swapchains: Vec::new(),
             action_sets_attached: false,
             state: xr::SessionState::UNKNOWN,
             running: false,
@@ -272,10 +289,10 @@ impl Runtime {
 
     pub fn destroy_session(&mut self, session: u64) -> Result<(), xr::Result> {
         let instance = self.only_instance()?;
-        instance.session(session)?;
+        let frames_ended = instance.session(session)?.frames_ended;
         instance.session = None;
         instance.events.retain(|event| event.session != session);
-        log("session closed");
+        log(&format!("session closed after {frames_ended} frames"));
         Ok(())
     }
 
@@ -331,10 +348,7 @@ impl Runtime {
         }
         existing.running = false;
         existing.frames = Frames::default();
-        log(&format!(
-            "session ended after {} frames",
-            existing.frames_ended
-        ));
+        log("session ended");
         instance.move_session_through(&[xr::SessionState::IDLE, xr::SessionState::EXITING]);
         Ok(())
     }
@@ -358,14 +372,64 @@ impl Runtime {
         &mut self,
         session: u64,
         blend_mode: xr::EnvironmentBlendMode,
+        views: &[LayerView],
     ) -> Result<(), xr::Result> {
-        let session = self.only_instance()?.running_session(session)?;
+        let instance = self.only_instance()?;
+        instance.running_session(session)?;
         if blend_mode != xr::EnvironmentBlendMode::OPAQUE {
             return Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED);
         }
+        for view in views {
+            instance.swapchain(view.swapchain)?.check_layer_view(view)?;
+        }
+        let session = instance.running_session(session)?;
         session.frames.end()?;
         session.frames_ended += 1;
         Ok(())
+    }
+
+    pub fn create_swapchain(
+        &mut self,
+        session: u64,
+        request: &SwapchainRequest,
+    ) -> Result<u64, xr::Result> {
+        let handle = self.new_handle();
+        let session = self.only_instance()?.session(session)?;
+        check_request(request)?;
+        session.swapchains.push(Swapchain::new(handle, request));
+        Ok(handle)
+    }
+
+    pub fn destroy_swapchain(&mut self, swapchain: u64) -> Result<(), xr::Result> {
+        let Some(session) = &mut self.only_instance()?.session else {
+            return Err(xr::Result::ERROR_HANDLE_INVALID);
+        };
+        let found = session
+            .swapchains
+            .iter()
+            .position(|known| known.handle == swapchain);
+        let Some(index) = found else {
+            return Err(xr::Result::ERROR_HANDLE_INVALID);
+        };
+        session.swapchains.remove(index);
+        Ok(())
+    }
+
+    pub fn check_swapchain(&mut self, swapchain: u64) -> Result<(), xr::Result> {
+        self.only_instance()?.swapchain(swapchain)?;
+        Ok(())
+    }
+
+    pub fn acquire_image(&mut self, swapchain: u64) -> Result<u32, xr::Result> {
+        self.only_instance()?.swapchain(swapchain)?.acquire()
+    }
+
+    pub fn wait_for_image(&mut self, swapchain: u64) -> Result<(), xr::Result> {
+        self.only_instance()?.swapchain(swapchain)?.wait()
+    }
+
+    pub fn release_image(&mut self, swapchain: u64) -> Result<(), xr::Result> {
+        self.only_instance()?.swapchain(swapchain)?.release()
     }
 
     pub fn check_session(&mut self, session: u64) -> Result<(), xr::Result> {
@@ -595,6 +659,7 @@ fn check_rotation(pose: xr::Posef) -> Result<(), xr::Result> {
 mod tests {
     use super::*;
     use crate::pose_math::test_poses::{assert_close, at, facing_left_at};
+    use crate::swapchains::test_requests::{EYE_SIZED, whole_image_of};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::Duration;
@@ -1254,7 +1319,7 @@ mod tests {
                 Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
             );
             assert_eq!(
-                runtime.end_frame(session, OPAQUE),
+                runtime.end_frame(session, OPAQUE, &[]),
                 Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
             );
         });
@@ -1267,7 +1332,7 @@ mod tests {
 
             let first = runtime.wait_frame(session, START).unwrap();
             assert_eq!(runtime.begin_frame(session), Ok(Begun::Fresh));
-            assert_eq!(runtime.end_frame(session, OPAQUE), Ok(()));
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
             let second = runtime.wait_frame(session, START + 1).unwrap();
 
             assert!(first.should_render);
@@ -1299,10 +1364,10 @@ mod tests {
             runtime.begin_frame(session).unwrap();
 
             assert_eq!(
-                runtime.end_frame(session, xr::EnvironmentBlendMode::ADDITIVE),
+                runtime.end_frame(session, xr::EnvironmentBlendMode::ADDITIVE, &[]),
                 Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED)
             );
-            assert_eq!(runtime.end_frame(session, OPAQUE), Ok(()));
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
         });
     }
 
@@ -1443,6 +1508,104 @@ mod tests {
                 runtime.locate_views(session, xr::ViewConfigurationType::PRIMARY_MONO, local),
                 Err(xr::Result::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED)
             );
+        });
+    }
+
+    fn draw_into(runtime: &mut Runtime, swapchain: u64) -> u32 {
+        let image = runtime.acquire_image(swapchain).unwrap();
+        runtime.wait_for_image(swapchain).unwrap();
+        runtime.release_image(swapchain).unwrap();
+        image
+    }
+
+    #[test]
+    fn a_swapchain_can_be_created_drawn_into_and_destroyed() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+
+            assert_eq!(runtime.check_swapchain(swapchain), Ok(()));
+            assert_eq!(draw_into(runtime, swapchain), 0);
+            assert_eq!(draw_into(runtime, swapchain), 1);
+            assert_eq!(runtime.destroy_swapchain(swapchain), Ok(()));
+            assert_eq!(
+                runtime.acquire_image(swapchain),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.destroy_swapchain(swapchain),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+        });
+    }
+
+    #[test]
+    fn a_swapchain_needs_a_valid_session_and_request() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let mut odd_format = EYE_SIZED;
+            odd_format.format = 126;
+
+            assert_eq!(
+                runtime.create_swapchain(NO_SUCH_HANDLE, &EYE_SIZED),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.create_swapchain(session, &odd_format),
+                Err(xr::Result::ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED)
+            );
+        });
+    }
+
+    #[test]
+    fn closing_the_session_destroys_its_swapchains() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+
+            runtime.destroy_session(session).unwrap();
+
+            assert_eq!(
+                runtime.check_swapchain(swapchain),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+        });
+    }
+
+    #[test]
+    fn a_frame_can_end_with_a_picture_for_each_eye() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            let left = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            let right = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            runtime.wait_frame(session, START).unwrap();
+            runtime.begin_frame(session).unwrap();
+            draw_into(runtime, left);
+            draw_into(runtime, right);
+            let views = [whole_image_of(left), whole_image_of(right)];
+
+            assert_eq!(runtime.end_frame(session, OPAQUE, &views), Ok(()));
+        });
+    }
+
+    #[test]
+    fn a_frame_cannot_end_with_a_picture_that_was_never_drawn() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            runtime.wait_frame(session, START).unwrap();
+            runtime.begin_frame(session).unwrap();
+
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE, &[whole_image_of(swapchain)]),
+                Err(xr::Result::ERROR_LAYER_INVALID)
+            );
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE, &[whole_image_of(NO_SUCH_HANDLE)]),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
         });
     }
 }

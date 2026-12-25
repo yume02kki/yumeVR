@@ -2,11 +2,14 @@
 //! either null or points at a valid value of its type, so each is checked for null and then used.
 
 use crate::frames::{Begun, FRAME_PERIOD_NANOS};
+use crate::graphics::Graphics;
+use crate::log::log;
 use crate::runtime::{
     API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
     MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION,
     Runtime, SYSTEM_NAME, VULKAN_EXTENSION,
 };
+use crate::swapchains::{FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
 use crate::unsupported::{Stub, stub_for};
 use openxr_sys as xr;
@@ -35,6 +38,8 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+static GRAPHICS: Mutex<Option<Graphics>> = Mutex::new(None);
+
 static CLOCK_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn now_nanos() -> i64 {
@@ -45,6 +50,13 @@ fn now_nanos() -> i64 {
 fn runtime() -> MutexGuard<'static, Runtime> {
     match RUNTIME.lock() {
         Ok(runtime) => runtime,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn graphics() -> MutexGuard<'static, Option<Graphics>> {
+    match GRAPHICS.lock() {
+        Ok(graphics) => graphics,
         Err(poisoned) => poisoned.into_inner(),
     }
 }
@@ -149,6 +161,13 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
         "xrGetSystemProperties" => get_system_properties as *const (),
+        "xrEnumerateSwapchainFormats" => enumerate_swapchain_formats as *const (),
+        "xrCreateSwapchain" => create_swapchain as *const (),
+        "xrDestroySwapchain" => destroy_swapchain as *const (),
+        "xrEnumerateSwapchainImages" => enumerate_swapchain_images as *const (),
+        "xrAcquireSwapchainImage" => acquire_swapchain_image as *const (),
+        "xrWaitSwapchainImage" => wait_swapchain_image as *const (),
+        "xrReleaseSwapchainImage" => release_swapchain_image as *const (),
         "xrLocateSpace" => locate_space as *const (),
         "xrLocateViews" => locate_views as *const (),
         "xrPollEvent" => poll_event as *const (),
@@ -281,7 +300,11 @@ unsafe fn read_names(names: *const *const c_char, count: u32) -> Vec<String> {
 }
 
 unsafe extern "system" fn destroy_instance(instance: xr::Instance) -> xr::Result {
-    result_of(runtime().destroy_instance(instance.into_raw()))
+    let destroyed = runtime().destroy_instance(instance.into_raw());
+    if destroyed.is_ok() {
+        *graphics() = None;
+    }
+    result_of(destroyed)
 }
 
 unsafe extern "system" fn get_instance_properties(
@@ -470,34 +493,53 @@ unsafe extern "system" fn create_session(
     let Some(session) = (unsafe { session.as_mut() }) else {
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
-    let has_vulkan_binding = unsafe {
-        chain_has(
-            create_info.next.cast(),
-            xr::StructureType::GRAPHICS_BINDING_VULKAN_KHR,
-        )
-    };
+    let wanted = xr::StructureType::GRAPHICS_BINDING_VULKAN_KHR;
+    let binding = unsafe { find_in_chain(create_info.next.cast(), wanted) };
+    let binding = binding.cast::<xr::GraphicsBindingVulkanKHR>();
+    let binding = unsafe { binding.as_ref() };
     let system = create_info.system_id.into_raw();
-    match runtime().create_session(instance.into_raw(), system, has_vulkan_binding) {
-        Ok(handle) => {
-            *session = xr::Session::from_raw(handle);
-            xr::Result::SUCCESS
+    let created = runtime().create_session(instance.into_raw(), system, binding.is_some());
+    let handle = match created {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    let made = match binding {
+        Some(binding) => Graphics::from_binding(binding),
+        None => return xr::Result::ERROR_GRAPHICS_DEVICE_INVALID,
+    };
+    match made {
+        Ok(made) => *graphics() = Some(made),
+        Err(error) => {
+            log(&format!(
+                "the game's Vulkan device cannot be used: {error:?}"
+            ));
+            let _ = runtime().destroy_session(handle);
+            return xr::Result::ERROR_GRAPHICS_DEVICE_INVALID;
         }
-        Err(error) => error,
     }
+    *session = xr::Session::from_raw(handle);
+    xr::Result::SUCCESS
 }
 
-unsafe fn chain_has(mut next: *const xr::BaseInStructure, wanted: xr::StructureType) -> bool {
+unsafe fn find_in_chain(
+    mut next: *const xr::BaseInStructure,
+    wanted: xr::StructureType,
+) -> *const xr::BaseInStructure {
     while let Some(structure) = unsafe { next.as_ref() } {
         if structure.ty == wanted {
-            return true;
+            return next;
         }
         next = structure.next;
     }
-    false
+    std::ptr::null()
 }
 
 unsafe extern "system" fn destroy_session(session: xr::Session) -> xr::Result {
-    result_of(runtime().destroy_session(session.into_raw()))
+    let destroyed = runtime().destroy_session(session.into_raw());
+    if destroyed.is_ok() {
+        *graphics() = None;
+    }
+    result_of(destroyed)
 }
 
 unsafe extern "system" fn get_system_properties(
@@ -896,7 +938,167 @@ unsafe extern "system" fn end_frame(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let blend_mode = end_info.environment_blend_mode;
-    result_of(runtime().end_frame(session.into_raw(), blend_mode))
+    let views = unsafe { projection_views(end_info) };
+    result_of(runtime().end_frame(session.into_raw(), blend_mode, &views))
+}
+
+unsafe fn projection_views(end_info: &xr::FrameEndInfo) -> Vec<LayerView> {
+    let mut views = Vec::new();
+    if end_info.layers.is_null() {
+        return views;
+    }
+    let layer_count = end_info.layer_count as usize;
+    let layers = unsafe { std::slice::from_raw_parts(end_info.layers, layer_count) };
+    for layer in layers {
+        let Some(header) = (unsafe { layer.as_ref() }) else {
+            continue;
+        };
+        if header.ty != xr::StructureType::COMPOSITION_LAYER_PROJECTION {
+            continue;
+        }
+        let projection = unsafe { &*layer.cast::<xr::CompositionLayerProjection>() };
+        if projection.views.is_null() {
+            continue;
+        }
+        let view_count = projection.view_count as usize;
+        let eye_views = unsafe { std::slice::from_raw_parts(projection.views, view_count) };
+        for eye_view in eye_views {
+            let rect = eye_view.sub_image.image_rect;
+            views.push(LayerView {
+                swapchain: eye_view.sub_image.swapchain.into_raw(),
+                x: rect.offset.x,
+                y: rect.offset.y,
+                width: rect.extent.width,
+                height: rect.extent.height,
+            });
+        }
+    }
+    views
+}
+
+unsafe extern "system" fn enumerate_swapchain_formats(
+    session: xr::Session,
+    capacity: u32,
+    count_output: *mut u32,
+    formats: *mut i64,
+) -> xr::Result {
+    if let Err(error) = runtime().check_session(session.into_raw()) {
+        return error;
+    }
+    unsafe { write_list(&FORMATS, capacity, count_output, formats) }
+}
+
+unsafe extern "system" fn create_swapchain(
+    session: xr::Session,
+    create_info: *const xr::SwapchainCreateInfo,
+    swapchain: *mut xr::Swapchain,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(swapchain) = (unsafe { swapchain.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let request = SwapchainRequest {
+        format: create_info.format,
+        width: create_info.width,
+        height: create_info.height,
+        sample_count: create_info.sample_count,
+        face_count: create_info.face_count,
+        array_size: create_info.array_size,
+        mip_count: create_info.mip_count,
+    };
+    let created = runtime().create_swapchain(session.into_raw(), &request);
+    let handle = match created {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    let made = match graphics().as_mut() {
+        Some(graphics) => graphics.create_images(handle, &request),
+        None => return xr::Result::ERROR_RUNTIME_FAILURE,
+    };
+    if let Err(error) = made {
+        log(&format!(
+            "Vulkan could not make the swapchain images: {error:?}"
+        ));
+        let _ = runtime().destroy_swapchain(handle);
+        return xr::Result::ERROR_RUNTIME_FAILURE;
+    }
+    *swapchain = xr::Swapchain::from_raw(handle);
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn destroy_swapchain(swapchain: xr::Swapchain) -> xr::Result {
+    let destroyed = runtime().destroy_swapchain(swapchain.into_raw());
+    if destroyed.is_ok()
+        && let Some(graphics) = graphics().as_mut()
+    {
+        graphics.destroy_images(swapchain.into_raw());
+    }
+    result_of(destroyed)
+}
+
+unsafe extern "system" fn enumerate_swapchain_images(
+    swapchain: xr::Swapchain,
+    capacity: u32,
+    count_output: *mut u32,
+    images: *mut xr::SwapchainImageBaseHeader,
+) -> xr::Result {
+    if let Err(error) = runtime().check_swapchain(swapchain.into_raw()) {
+        return error;
+    }
+    let vulkan_images = match graphics().as_ref() {
+        Some(graphics) => graphics.images_of(swapchain.into_raw()),
+        None => None,
+    };
+    let Some(vulkan_images) = vulkan_images else {
+        return xr::Result::ERROR_RUNTIME_FAILURE;
+    };
+    let images = images.cast::<xr::SwapchainImageVulkanKHR>();
+    let length = vulkan_images.len();
+    let images = match unsafe { output_slice(length, capacity, count_output, images) } {
+        Ok(Some(images)) => images,
+        Ok(None) => return xr::Result::SUCCESS,
+        Err(error) => return error,
+    };
+    for (image, vulkan_image) in images.iter_mut().zip(vulkan_images) {
+        image.image = vulkan_image;
+    }
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn acquire_swapchain_image(
+    swapchain: xr::Swapchain,
+    _acquire_info: *const xr::SwapchainImageAcquireInfo,
+    index: *mut u32,
+) -> xr::Result {
+    let Some(index) = (unsafe { index.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    match runtime().acquire_image(swapchain.into_raw()) {
+        Ok(image) => {
+            *index = image;
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn wait_swapchain_image(
+    swapchain: xr::Swapchain,
+    wait_info: *const xr::SwapchainImageWaitInfo,
+) -> xr::Result {
+    if wait_info.is_null() {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    result_of(runtime().wait_for_image(swapchain.into_raw()))
+}
+
+unsafe extern "system" fn release_swapchain_image(
+    swapchain: xr::Swapchain,
+    _release_info: *const xr::SwapchainImageReleaseInfo,
+) -> xr::Result {
+    result_of(runtime().release_image(swapchain.into_raw()))
 }
 
 unsafe extern "system" fn locate_space(
@@ -1159,9 +1361,15 @@ mod tests {
         };
         let wanted = xr::StructureType::GRAPHICS_BINDING_VULKAN_KHR;
 
-        assert!(unsafe { chain_has(&something_else, wanted) });
-        assert!(!unsafe { chain_has(&vulkan, xr::StructureType::SYSTEM_GET_INFO) });
-        assert!(!unsafe { chain_has(null(), wanted) });
+        let other = xr::StructureType::SYSTEM_GET_INFO;
+        let vulkan_address: *const xr::BaseInStructure = &vulkan;
+
+        assert_eq!(
+            unsafe { find_in_chain(&something_else, wanted) },
+            vulkan_address
+        );
+        assert!(unsafe { find_in_chain(&vulkan, other) }.is_null());
+        assert!(unsafe { find_in_chain(null(), wanted) }.is_null());
     }
 
     fn create_test_instance() -> xr::Instance {
