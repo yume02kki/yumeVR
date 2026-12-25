@@ -5,5 +5,6 @@ pub enum IpcError {
     ServerGone,
     TimedOut,
     BadAnswer,
+    BadRequest,
     Io(io::Error),
 }

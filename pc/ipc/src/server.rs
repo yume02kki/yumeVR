@@ -1,15 +1,29 @@
-use crate::wire::{HEAD_POSE_REQUEST, head_pose_answer};
-use std::io::{self, Read, Write};
+use crate::game::{GameEvent, MOST_IMAGES_IN_A_SWAPCHAIN};
+use crate::wire::{REQUEST_SIZE, Request, head_pose_answer, read_request};
+use rustix::io::Errno;
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+use std::collections::VecDeque;
+use std::io::{self, IoSliceMut, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use yume_common::Pose;
 
-const REQUEST_BUFFER_SIZE: usize = 64;
+const RECEIVE_BUFFER_SIZE: usize = 1024;
 
 pub struct IpcServer {
     listener: UnixListener,
     socket_path: PathBuf,
-    clients: Vec<UnixStream>,
+    clients: Vec<Client>,
+    next_game: u64,
+}
+
+struct Client {
+    game: u64,
+    stream: UnixStream,
+    unread: Vec<u8>,
+    images: VecDeque<OwnedFd>,
 }
 
 impl IpcServer {
@@ -26,6 +40,7 @@ impl IpcServer {
             listener,
             socket_path: socket_path.to_path_buf(),
             clients: Vec::new(),
+            next_game: 1,
         })
     }
 
@@ -33,21 +48,31 @@ impl IpcServer {
         self.clients.len()
     }
 
-    pub fn answer_requests(&mut self, head: Option<Pose>) {
+    pub fn answer_requests(&mut self, head: Option<Pose>) -> Vec<GameEvent> {
         self.accept_new_clients();
+        let mut events = Vec::new();
         let mut still_here = Vec::new();
         for mut client in self.clients.drain(..) {
-            if answer_one_client(&mut client, head) {
+            if client.answer(head, &mut events) {
                 still_here.push(client);
+            } else {
+                events.push(GameEvent::GameLeft { game: client.game });
             }
         }
         self.clients = still_here;
+        events
     }
 
     fn accept_new_clients(&mut self) {
-        while let Ok((client, _address)) = self.listener.accept() {
-            if client.set_nonblocking(true).is_ok() {
-                self.clients.push(client);
+        while let Ok((stream, _address)) = self.listener.accept() {
+            if stream.set_nonblocking(true).is_ok() {
+                self.clients.push(Client {
+                    game: self.next_game,
+                    stream,
+                    unread: Vec::new(),
+                    images: VecDeque::new(),
+                });
+                self.next_game += 1;
             }
         }
     }
@@ -59,29 +84,84 @@ impl Drop for IpcServer {
     }
 }
 
-fn answer_one_client(client: &mut UnixStream, head: Option<Pose>) -> bool {
-    let mut requests = [0; REQUEST_BUFFER_SIZE];
-    let count = match client.read(&mut requests) {
-        Ok(0) => return false,
-        Ok(count) => count,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return true,
-        Err(_) => return false,
-    };
-    for request in &requests[..count] {
-        if *request != HEAD_POSE_REQUEST {
-            return false;
+impl Client {
+    fn answer(&mut self, head: Option<Pose>, events: &mut Vec<GameEvent>) -> bool {
+        let still_connected = self.receive_everything();
+        while self.unread.len() >= REQUEST_SIZE {
+            let mut bytes = [0; REQUEST_SIZE];
+            bytes.copy_from_slice(&self.unread[..REQUEST_SIZE]);
+            self.unread.drain(..REQUEST_SIZE);
+            let Some(request) = read_request(&bytes) else {
+                return false;
+            };
+            if !self.handle(request, head, events) {
+                return false;
+            }
         }
-        if client.write_all(&head_pose_answer(head)).is_err() {
-            return false;
+        still_connected
+    }
+
+    fn receive_everything(&mut self) -> bool {
+        loop {
+            let mut bytes = [0; RECEIVE_BUFFER_SIZE];
+            let mut space =
+                [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_IMAGES_IN_A_SWAPCHAIN))];
+            let mut attached = RecvAncillaryBuffer::new(&mut space);
+            let mut data = [IoSliceMut::new(&mut bytes)];
+            let flags = RecvFlags::CMSG_CLOEXEC;
+            let count = match recvmsg(&self.stream, &mut data, &mut attached, flags) {
+                Ok(received) => received.bytes,
+                Err(Errno::AGAIN) => return true,
+                Err(_) => return false,
+            };
+            if count == 0 {
+                return false;
+            }
+            for message in attached.drain() {
+                if let RecvAncillaryMessage::ScmRights(images) = message {
+                    self.images.extend(images);
+                }
+            }
+            self.unread.extend_from_slice(&bytes[..count]);
         }
     }
-    true
+
+    fn handle(
+        &mut self,
+        request: Request,
+        head: Option<Pose>,
+        events: &mut Vec<GameEvent>,
+    ) -> bool {
+        let game = self.game;
+        match request {
+            Request::HeadPose => {
+                return self.stream.write_all(&head_pose_answer(head)).is_ok();
+            }
+            Request::SwapchainCreated { info, image_count } => {
+                if self.images.len() < image_count {
+                    return false;
+                }
+                let images = self.images.drain(..image_count).collect();
+                events.push(GameEvent::SwapchainCreated { game, info, images });
+            }
+            Request::SwapchainDestroyed { handle } => {
+                events.push(GameEvent::SwapchainDestroyed { game, handle });
+            }
+            Request::FrameEnded(frame) => {
+                events.push(GameEvent::FrameEnded { game, frame });
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{IpcClient, IpcError};
+    use crate::{FrameView, GameFrame, IpcClient, IpcError, SwapchainInfo};
+    use std::fs::File;
+    use std::io::{Read, Seek};
+    use std::os::fd::AsFd;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
@@ -206,7 +286,7 @@ mod tests {
         let socket_path = unused_socket_path();
         let mut server = IpcServer::listen(&socket_path).unwrap();
         let mut rubbish_sender = UnixStream::connect(&socket_path).unwrap();
-        rubbish_sender.write_all(&[99]).unwrap();
+        rubbish_sender.write_all(&[99; REQUEST_SIZE]).unwrap();
 
         server.answer_requests(None);
 
@@ -241,5 +321,187 @@ mod tests {
         drop(server);
 
         assert!(!socket_path.exists());
+    }
+
+    const INFO: SwapchainInfo = SwapchainInfo {
+        handle: 7,
+        width: 1832,
+        height: 1920,
+        vulkan_format: 43,
+        memory_size: 14_069_760,
+        memory_type: 3,
+    };
+
+    fn file_containing(text: &str) -> File {
+        let number = NEXT_SOCKET_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("yume-ipc-test-{}-{number}.txt", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        file
+    }
+
+    fn text_in(image: OwnedFd) -> String {
+        let mut file = File::from(image);
+        file.rewind().unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    fn connected_pair() -> (IpcServer, IpcClient) {
+        let socket_path = unused_socket_path();
+        let server = IpcServer::listen(&socket_path).unwrap();
+        let client = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
+        (server, client)
+    }
+
+    #[test]
+    fn a_swapchain_arrives_with_its_images() {
+        let (mut server, mut client) = connected_pair();
+        let files = [file_containing("first"), file_containing("second")];
+        let images = [files[0].as_fd(), files[1].as_fd()];
+
+        client.share_swapchain(INFO, &images).unwrap();
+        let mut events = server.answer_requests(None);
+
+        assert_eq!(events.len(), 1);
+        let Some(GameEvent::SwapchainCreated { game, info, images }) = events.pop() else {
+            panic!("expected a swapchain");
+        };
+        assert_eq!(game, 1);
+        assert_eq!(info, INFO);
+        let mut texts = Vec::new();
+        for image in images {
+            texts.push(text_in(image));
+        }
+        assert_eq!(texts, ["first", "second"]);
+    }
+
+    #[test]
+    fn two_swapchains_sent_in_a_row_keep_their_own_images() {
+        let (mut server, mut client) = connected_pair();
+        let files = [file_containing("left"), file_containing("right")];
+        let mut other = INFO;
+        other.handle = 8;
+
+        client.share_swapchain(INFO, &[files[0].as_fd()]).unwrap();
+        client.share_swapchain(other, &[files[1].as_fd()]).unwrap();
+        let events = server.answer_requests(None);
+
+        let mut seen = Vec::new();
+        for event in events {
+            let GameEvent::SwapchainCreated {
+                info, mut images, ..
+            } = event
+            else {
+                panic!("expected a swapchain");
+            };
+            seen.push((info.handle, text_in(images.remove(0))));
+        }
+        assert_eq!(
+            seen,
+            [(7, String::from("left")), (8, String::from("right"))]
+        );
+    }
+
+    #[test]
+    fn a_swapchain_without_its_images_drops_the_client() {
+        let socket_path = unused_socket_path();
+        let mut server = IpcServer::listen(&socket_path).unwrap();
+        let mut liar = UnixStream::connect(&socket_path).unwrap();
+        let request = Request::SwapchainCreated {
+            info: INFO,
+            image_count: 2,
+        };
+        let bytes = crate::wire::write_request(&request).unwrap();
+        liar.write_all(&bytes).unwrap();
+
+        let events = server.answer_requests(None);
+
+        assert_eq!(server.client_count(), 0);
+        assert!(matches!(events[..], [GameEvent::GameLeft { game: 1 }]));
+    }
+
+    #[test]
+    fn frames_and_destroyed_swapchains_arrive_in_order() {
+        let (mut server, mut client) = connected_pair();
+        let frame = GameFrame {
+            head: head_at_x(0.5),
+            views: vec![FrameView {
+                swapchain: 7,
+                image: 1,
+                x: 0,
+                y: 0,
+                width: 1832,
+                height: 1920,
+            }],
+        };
+
+        client.end_frame(frame.clone()).unwrap();
+        client.forget_swapchain(7).unwrap();
+        let events = server.answer_requests(None);
+
+        assert_eq!(events.len(), 2);
+        let GameEvent::FrameEnded {
+            game,
+            frame: arrived,
+        } = &events[0]
+        else {
+            panic!("expected a frame");
+        };
+        assert_eq!(*game, 1);
+        assert_eq!(*arrived, frame);
+        assert!(matches!(
+            events[1],
+            GameEvent::SwapchainDestroyed { game: 1, handle: 7 }
+        ));
+    }
+
+    #[test]
+    fn a_request_that_arrives_in_pieces_is_put_together() {
+        let socket_path = unused_socket_path();
+        let mut server = IpcServer::listen(&socket_path).unwrap();
+        let mut slow_sender = UnixStream::connect(&socket_path).unwrap();
+        let request = Request::SwapchainDestroyed { handle: 7 };
+        let bytes = crate::wire::write_request(&request).unwrap();
+
+        slow_sender.write_all(&bytes[..50]).unwrap();
+        let after_the_first_piece = server.answer_requests(None);
+        slow_sender.write_all(&bytes[50..]).unwrap();
+        let after_the_rest = server.answer_requests(None);
+
+        assert!(after_the_first_piece.is_empty());
+        assert!(matches!(
+            after_the_rest[..],
+            [GameEvent::SwapchainDestroyed { game: 1, handle: 7 }]
+        ));
+    }
+
+    #[test]
+    fn each_game_gets_its_own_number_and_leaving_is_reported() {
+        let socket_path = unused_socket_path();
+        let mut server = IpcServer::listen(&socket_path).unwrap();
+        let first = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
+        let mut second = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
+        server.answer_requests(None);
+
+        drop(first);
+        second.forget_swapchain(3).unwrap();
+        let events = server.answer_requests(None);
+
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0], GameEvent::GameLeft { game: 1 }));
+        assert!(matches!(
+            events[1],
+            GameEvent::SwapchainDestroyed { game: 2, handle: 3 }
+        ));
     }
 }

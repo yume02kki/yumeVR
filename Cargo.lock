@@ -828,6 +828,7 @@ version = "0.1.0"
 name = "yume-ipc"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "yume-common",
 ]
 
