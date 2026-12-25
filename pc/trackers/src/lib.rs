@@ -1,7 +1,12 @@
-//! Knows where the body trackers are. So far the only source is a pretend one, for testing without hardware.
+//! Knows where the body trackers are. They are pretend ones, for testing without hardware, or
+//! Vive trackers that the program yume-lighthouse reads.
 
+mod lighthouse;
 mod pretend;
 
+use lighthouse::Lighthouse;
+use std::io;
+use std::path::Path;
 use yume_common::{Pose, TrackerPoses};
 
 pub struct Trackers {
@@ -11,6 +16,7 @@ pub struct Trackers {
 enum Source {
     Nothing,
     Pretend,
+    Lighthouse(Box<Lighthouse>),
 }
 
 impl Trackers {
@@ -26,9 +32,24 @@ impl Trackers {
         }
     }
 
+    /// Starts yume-lighthouse. The roles file says which tracker is worn where.
+    pub fn lighthouse(program: &Path, roles_file: &Path) -> io::Result<Trackers> {
+        Ok(Trackers {
+            source: Source::Lighthouse(Box::new(Lighthouse::start(program, roles_file)?)),
+        })
+    }
+
+    /// Takes in what the trackers reported since the last call.
+    pub fn listen(&mut self) {
+        if let Source::Lighthouse(lighthouse) = &mut self.source {
+            lighthouse.listen();
+        }
+    }
+
     pub fn poses(&self, head: Option<Pose>) -> TrackerPoses {
         match (&self.source, head) {
             (Source::Pretend, Some(head)) => pretend::body_under(head),
+            (Source::Lighthouse(lighthouse), _) => lighthouse.poses(),
             _ => TrackerPoses::NONE,
         }
     }

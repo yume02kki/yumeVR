@@ -1,0 +1,9 @@
+[package]
+name = "yume-lighthouse"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+# Its own workspace, so the other crates build on a PC without libsurvive.
+[workspace]

@@ -3,7 +3,7 @@
 The PC side. It connects the modules together.
 
 ```
-yume-server [port] [software] [only-paired] [pretend-trackers]
+yume-server [port] [software] [only-paired] [pretend-trackers] [vive-trackers]
 ```
 
 At the start it tries to encode games on the graphics card at the HMD's real size (3664x1920).
@@ -46,8 +46,11 @@ never paired still connects, unsealed. The window's menu has the same switch and
 ## Body trackers
 
 `pretend-trackers` gives games three pretend trackers that hang under the head: waist, left foot
-and right foot. It is for testing a game's full body tracking without hardware. Real Vive
-trackers are not built, see `pc/trackers/README.md`.
+and right foot. It is for testing a game's full body tracking without hardware.
+
+`vive-trackers` reads real Vive trackers through the program `yume-lighthouse`. It has only run
+with pretend trackers so far, and the trackers are not yet lined up with the Quest's floor. See
+`pc/lighthouse/README.md`.
 
 ## The menu in VR
 

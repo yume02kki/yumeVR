@@ -17,6 +17,7 @@ fn main() {
         port: DEFAULT_UDP_PORT,
         only_paired_hmds: false,
         pretend_trackers: std::env::args().any(|argument| argument == "pretend-trackers"),
+        vive_trackers: std::env::args().any(|argument| argument == "vive-trackers"),
         software: std::env::args().any(|argument| argument == "software"),
     };
     let shared = server_thread::start(setup);

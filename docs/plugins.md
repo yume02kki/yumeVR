@@ -97,6 +97,6 @@ done first.
 
 ## Not built yet
 
-- A space calibrator. The lines above are enough for one, but it needs trackers from another
-  tracking system, which yumeVR cannot read yet (#36).
+- A space calibrator. The lines above are enough for one. The server can now read Vive trackers
+  (`pc/lighthouse`), but only with pretend ones so far (#36).
 - More than three plugins, or more than one line of text, in the menu in VR.

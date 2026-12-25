@@ -4,6 +4,7 @@ use crate::status::Status;
 use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use crate::video_stream::{CARD_SETTINGS, HMD_PICTURE_HEIGHT, HMD_PICTURE_WIDTH};
 use std::fs;
+use std::path::PathBuf;
 use std::time::Instant;
 use yume_common::{PcTime, TrackerPoses};
 use yume_compositor::Compositor;
@@ -21,12 +22,15 @@ pub struct Setup {
     pub software: bool,
     pub only_paired_hmds: bool,
     pub pretend_trackers: bool,
+    pub vive_trackers: bool,
 }
 
 const PAIRED_HMDS_FILE: &str = "paired_hmds";
 const ONLY_PAIRED_HMDS_FILE: &str = "only_paired_hmds";
 const PLUGINS_FOLDER: &str = "plugins";
 const PLUGINS_OFF_FILE: &str = "plugins_off";
+const LIGHTHOUSE_PROGRAM: &str = "yume-lighthouse";
+const TRACKER_ROLES_FILE: &str = "trackers";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
@@ -67,6 +71,9 @@ impl RunningServer {
         if setup.pretend_trackers {
             println!("pretend trackers hang under the head: waist, left foot, right foot");
             server.use_trackers(Trackers::pretend());
+        }
+        if setup.vive_trackers {
+            use_vive_trackers(&mut server);
         }
         let plugins_folder = config_file(PLUGINS_FOLDER);
         let plugins = Plugins::in_folder(&plugins_folder, &config_file(PLUGINS_OFF_FILE));
@@ -242,5 +249,28 @@ fn compositor_and_card_encoder() -> Result<(Compositor, CardEncoder), String> {
         Ok(card_encoder) => Ok((compositor, card_encoder)),
         Err(VideoError::NoCardEncoder(why)) => Err(why),
         Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+/// yume-lighthouse is looked for next to this program first, and then where the shell looks.
+fn use_vive_trackers(server: &mut Server) {
+    let beside_the_server = std::env::current_exe()
+        .ok()
+        .and_then(|server| Some(server.parent()?.join(LIGHTHOUSE_PROGRAM)));
+    let program = match beside_the_server {
+        Some(program) if program.exists() => program,
+        _ => PathBuf::from(LIGHTHOUSE_PROGRAM),
+    };
+    let roles_file = config_file(TRACKER_ROLES_FILE);
+    match Trackers::lighthouse(&program, &roles_file) {
+        Ok(trackers) => {
+            println!(
+                "Vive trackers are read by {}, their roles are in {}",
+                program.display(),
+                roles_file.display()
+            );
+            server.use_trackers(trackers);
+        }
+        Err(error) => println!("no Vive trackers: could not start {LIGHTHOUSE_PROGRAM}: {error}"),
     }
 }

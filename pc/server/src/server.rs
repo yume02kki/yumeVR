@@ -243,6 +243,7 @@ impl Server {
 
     fn run_the_plugins_and_the_menu(&mut self, now: PcTime) {
         self.plugins.listen();
+        self.trackers.listen();
         let Some(pose) = self.pose_from_a_connected_hmd(now) else {
             self.overlay.close();
             return;

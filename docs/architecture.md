@@ -47,13 +47,15 @@ Four programs connect the modules:
 | `yume-mock` | A pretend HMD for testing | common, protocol, net, video, audio, pairing |
 | `yume-quest` | The real HMD app | common, protocol, net, pairing |
 
-A plugin is a fifth kind of program. It uses no module at all: it only reads and writes lines of text, as `docs/plugins.md` says. `plugins/playspace-mover` is the example.
+`yume-lighthouse` is a fifth program, in `pc/lighthouse`. It reads Vive trackers with libsurvive, a C library, and prints where they are as lines of text. The server starts it and reads the lines through `yume-trackers`. It uses no module, and it is a workspace of its own, so the rest builds without libsurvive.
+
+A plugin is another kind of program. It uses no module at all: it only reads and writes lines of text, as `docs/plugins.md` says. `plugins/playspace-mover` is the example.
 
 Folders in the repo:
 
 ```
 shared/    common, protocol, net, video, audio, pairing
-pc/        ipc, runtime, server, compositor, overlay, plugins, trackers, app
+pc/        ipc, runtime, server, compositor, overlay, plugins, trackers, lighthouse, app
 hmd/       quest, mock
 plugins/   playspace-mover
 docs/
