@@ -6,11 +6,15 @@ mod controller;
 mod eye;
 mod pose;
 mod pose_math;
+mod squeeze;
 mod time;
 mod trackers;
 
 pub use controller::ControllerState;
 pub use eye::{EYE_DISTANCE, Eye, FieldOfView, field_of_view};
 pub use pose::{Pose, Position, Rotation};
+pub use squeeze::{
+    DRAWN_EYE_HEIGHT, DRAWN_EYE_WIDTH, SENT_EYE_HEIGHT, SENT_EYE_WIDTH, Squeeze, squeeze_for,
+};
 pub use time::{HmdTime, PcTime};
 pub use trackers::{TRACKER_COUNT, TrackerPoses, TrackerRole};

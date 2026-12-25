@@ -8,6 +8,9 @@ card. The frame then goes to the encoder in one of two ways: it stays on the car
 with the encoder, or it is copied out as plain red, green and blue bytes.
 
 - `Compositor::new(width, height)` sets up Vulkan and the output frame.
+- `Compositor::squeezing(drawn, sent, eyes)` does the same, but everything is drawn into a bigger
+  picture first. A last step, `squeeze_pass.rs` with `squeeze.frag`, then draws that picture into
+  the smaller frame, and keeps more pixels for the middle of each eye than for its edges.
 - `add_swapchain` takes over the shared images of one swapchain.
 - `merge` draws the given views side by side and returns the frame as bytes.
 - `set_overlay_picture` takes the menu's picture as bytes. `merge` and `merge_for_the_encoder`
@@ -31,6 +34,8 @@ are part of the repo, so building needs no shader compiler. After changing a sha
 glslangValidator -V shaders/overlay.vert -o shaders/overlay_vert.spv
 glslangValidator -V shaders/overlay.frag -o shaders/overlay_frag.spv
 glslangValidator -V shaders/layer.frag -o shaders/layer_frag.spv
+glslangValidator -V shaders/squeeze.vert -o shaders/squeeze_vert.spv
+glslangValidator -V shaders/squeeze.frag -o shaders/squeeze_frag.spv
 ```
 
 With no views and a menu, the frame is the menu on black. That is what you see when you open the

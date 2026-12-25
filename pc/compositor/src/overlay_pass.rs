@@ -715,7 +715,10 @@ fn destroy_picture(device: &ash::Device, picture: &Picture) {
     }
 }
 
-fn create_view(device: &ash::Device, image: vk::Image) -> Result<vk::ImageView, CompositorError> {
+pub(crate) fn create_view(
+    device: &ash::Device,
+    image: vk::Image,
+) -> Result<vk::ImageView, CompositorError> {
     let info = vk::ImageViewCreateInfo::default()
         .image(image)
         .view_type(vk::ImageViewType::TYPE_2D)
@@ -724,7 +727,10 @@ fn create_view(device: &ash::Device, image: vk::Image) -> Result<vk::ImageView, 
     Ok(unsafe { device.create_image_view(&info, None) }?)
 }
 
-fn create_shader(device: &ash::Device, bytes: &[u8]) -> Result<vk::ShaderModule, CompositorError> {
+pub(crate) fn create_shader(
+    device: &ash::Device,
+    bytes: &[u8],
+) -> Result<vk::ShaderModule, CompositorError> {
     let words = shader_words(bytes);
     let info = vk::ShaderModuleCreateInfo::default().code(&words);
     Ok(unsafe { device.create_shader_module(&info, None) }?)
@@ -752,7 +758,7 @@ fn picture_change(
         .subresource_range(WHOLE_PICTURE)
 }
 
-fn viewport(area: Area) -> vk::Viewport {
+pub(crate) fn viewport(area: Area) -> vk::Viewport {
     vk::Viewport {
         x: area.x as f32,
         y: area.y as f32,
@@ -763,7 +769,7 @@ fn viewport(area: Area) -> vk::Viewport {
     }
 }
 
-fn scissor(area: Area) -> vk::Rect2D {
+pub(crate) fn scissor(area: Area) -> vk::Rect2D {
     vk::Rect2D {
         offset: vk::Offset2D {
             x: area.x as i32,

@@ -48,8 +48,9 @@ pub const EXTENSIONS: [(&str, u32); 4] = [
 pub const REFRESH_RATES: [f32; 1] = [REFRESH_RATE as f32];
 pub const HMD_SYSTEM: u64 = 1;
 pub const EYE_COUNT: usize = 2;
-pub const EYE_WIDTH: u32 = 1832;
-pub const EYE_HEIGHT: u32 = 1920;
+/// A game draws an eye bigger than it is sent. The server squeezes it on the way.
+pub const EYE_WIDTH: u32 = yume_common::DRAWN_EYE_WIDTH;
+pub const EYE_HEIGHT: u32 = yume_common::DRAWN_EYE_HEIGHT;
 pub const SYSTEM_NAME: &str = "yumeVR HMD";
 pub const MAX_SWAPCHAIN_WIDTH: u32 = EYE_WIDTH * 2;
 pub const MAX_SWAPCHAIN_HEIGHT: u32 = EYE_HEIGHT;

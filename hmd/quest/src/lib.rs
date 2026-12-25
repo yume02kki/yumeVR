@@ -54,12 +54,7 @@ fn run(app: &AndroidApp) -> Result<(), Box<dyn Error>> {
         .external_data_path()
         .ok_or("no shared folder for the app")?;
     let pc = Pc::new(&private_folder, &shared_folder, hmd.name.clone())?;
-    let game = GamePicture::new(
-        &graphics.gl,
-        &hmd.session,
-        graphics.display.as_ptr(),
-        hmd.eye_size(),
-    )?;
+    let game = GamePicture::new(&graphics.gl, &hmd.session, graphics.display.as_ptr())?;
     let mut scene = Scene::new(&graphics.gl, &hmd, pc, game)?;
 
     loop {

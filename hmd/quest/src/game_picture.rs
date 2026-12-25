@@ -14,7 +14,9 @@ use ndk::media::image_reader::Image;
 use openxr as xr;
 use std::error::Error;
 use std::ffi::c_void;
-use yume_common::{EYE_DISTANCE, Eye, Pose, field_of_view};
+use yume_common::{
+    DRAWN_EYE_HEIGHT, DRAWN_EYE_WIDTH, EYE_DISTANCE, Eye, Pose, field_of_view, squeeze_for,
+};
 
 // These are in the Quest's own libraries, but not in the crates we use.
 #[link(name = "EGL")]
@@ -61,7 +63,6 @@ impl GamePicture {
         gl: &glow::Context,
         session: &xr::Session<xr::OpenGlEs>,
         display: *mut c_void,
-        eye_size: (u32, u32),
     ) -> Result<GamePicture, Box<dyn Error>> {
         let texture = unsafe { gl.create_texture()? };
         unsafe {
@@ -76,8 +77,10 @@ impl GamePicture {
             }
         }
         let mut screens = Vec::new();
+        // As big as the game drew the eye, so the sharp middle of the video stays sharp.
         for _ in EYES {
-            screens.push(GameScreen::new(session, gl, eye_size.0, eye_size.1)?);
+            let screen = GameScreen::new(session, gl, DRAWN_EYE_WIDTH, DRAWN_EYE_HEIGHT)?;
+            screens.push(screen);
         }
         Ok(GamePicture {
             display,
@@ -151,6 +154,11 @@ impl GamePicture {
             let left = left_edge + eye_width * index as f32;
             let part = Vec4::new(left, top, eye_width, height);
             self.shader.set_vec4(gl, "part", part);
+            let (across, down) = squeeze_for(EYES[index].0);
+            self.shader
+                .set_vec4(gl, "across", Vec4::from_array(across.numbers()));
+            self.shader
+                .set_vec4(gl, "down", Vec4::from_array(down.numbers()));
             screen.start_drawing(gl)?;
             unsafe { gl.draw_arrays(glow::TRIANGLES, 0, 3) };
             screen.finish_drawing()?;

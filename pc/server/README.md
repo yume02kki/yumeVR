@@ -6,7 +6,9 @@ The PC side. It connects the modules together.
 yume-server [port] [software] [only-paired] [pretend-trackers] [vive-trackers]
 ```
 
-At the start it tries to encode games on the graphics card at the HMD's real size (3664x1920).
+At the start it tries to encode games on the graphics card at 3664x1920. Games draw bigger than
+that, 2560x2688 for each eye, and the picture is squeezed into the video so that its middle stays
+sharp (`docs/protocol.md`, Video frame).
 If the card cannot, it says why and encodes on the processor at 640x360 instead. `software` picks
 the processor from the start. Use it with `yume-mock`, which decodes on the processor and cannot
 keep up with the real size.

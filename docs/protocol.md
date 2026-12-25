@@ -131,6 +131,20 @@ A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres
 
 It's one wide picture with both eyes side by side. The PC sends a complete picture (a keyframe) about once a second.
 
+Each eye's half is **squeezed**. A game draws an eye at 2560x2688, and the video has 1832x1920 for it. The lenses are sharp only around straight ahead, so the middle of the eye keeps every pixel and the edges lose some. The HMD undoes the squeeze when it draws the picture.
+
+Across and down are squeezed the same way, each on its own. Take a place from 0 at one edge of the eye's picture to 1 at the other, and cut it in three:
+
+| Part | Where, before squeezing | How long it is in the video |
+|---|---|---|
+| First edge | from 0 to `straight ahead - 0.25` | 0.6 times as long |
+| Middle | the next 0.5 | 1.4 times as long |
+| Second edge | the rest | 0.6 times as long |
+
+`straight ahead` is where the eye looks straight ahead. Across it is `tan(left) / (tan(left) + tan(right))`, counted from the left edge, and down it is `tan(up) / (tan(up) + tan(down))`, counted from the top, with the angles the eye sees to each side. For a Quest 3 that is 0.621 across for the left eye, 0.379 for the right eye, and 0.403 down.
+
+Every picture is squeezed like this, the test picture too. `yume_common::Squeeze` has the sums.
+
 **Vibration**, 7 bytes
 
 | Field | Size |

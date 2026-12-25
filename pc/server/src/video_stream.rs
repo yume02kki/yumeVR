@@ -22,8 +22,8 @@ const SETTINGS: EncoderSettings = EncoderSettings {
     frames_between_keyframes: FRAMES_PER_SECOND as u32,
 };
 
-pub const HMD_PICTURE_WIDTH: u32 = 3664;
-pub const HMD_PICTURE_HEIGHT: u32 = 1920;
+pub const HMD_PICTURE_WIDTH: u32 = 2 * yume_common::SENT_EYE_WIDTH;
+pub const HMD_PICTURE_HEIGHT: u32 = yume_common::SENT_EYE_HEIGHT;
 pub const CARD_SETTINGS: EncoderSettings = EncoderSettings {
     bits_per_second: 50_000_000,
     frames_per_second: FRAMES_PER_SECOND as f32,

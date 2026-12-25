@@ -8,6 +8,7 @@ use crate::overlay_pass::{
     DrawnOnTop, EyeDraw, GameLayer, LayerDraw, OverlayPass, SourceSets, destroy_source_sets,
     layer_bytes, memory_type_in,
 };
+use crate::squeeze_pass::{EyeSqueeze, NO_SQUEEZE, SqueezePass};
 use ash::vk;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
@@ -99,8 +100,15 @@ pub struct Compositor {
     queue_family: u32,
     command_pool: vk::CommandPool,
     commands: vk::CommandBuffer,
+    /// The size of the frame that is sent.
     width: u32,
     height: u32,
+    /// Everything is drawn into this picture first. It can be bigger than the frame.
+    drawn: vk::Image,
+    drawn_memory: vk::DeviceMemory,
+    drawn_width: u32,
+    drawn_height: u32,
+    squeeze: Option<SqueezePass>,
     frame: vk::Image,
     frame_memory: vk::DeviceMemory,
     frame_memory_size: u64,
@@ -136,7 +144,19 @@ struct Blit {
 }
 
 impl Compositor {
+    /// The frame that is sent is the picture as it is drawn, `width` by `height`.
     pub fn new(width: u32, height: u32) -> Result<Compositor, CompositorError> {
+        Compositor::squeezing((width, height), (width, height), vec![NO_SQUEEZE])
+    }
+
+    /// The picture is drawn at one size and sent at a smaller one. `eyes` says how each eye,
+    /// from left to right, is squeezed on the way.
+    pub fn squeezing(
+        drawn: (u32, u32),
+        sent: (u32, u32),
+        eyes: Vec<EyeSqueeze>,
+    ) -> Result<Compositor, CompositorError> {
+        let (width, height) = sent;
         let entry = ash::Entry::linked();
         let application = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
         let instance_info = vk::InstanceCreateInfo::default().application_info(&application);
@@ -178,6 +198,11 @@ impl Compositor {
             commands,
             width,
             height,
+            drawn: vk::Image::null(),
+            drawn_memory: vk::DeviceMemory::null(),
+            drawn_width: drawn.0,
+            drawn_height: drawn.1,
+            squeeze: None,
             frame: vk::Image::null(),
             frame_memory: vk::DeviceMemory::null(),
             frame_memory_size: 0,
@@ -189,13 +214,22 @@ impl Compositor {
             swapchains: Vec::new(),
         };
         compositor.create_frame()?;
+        compositor.create_drawn()?;
         compositor.create_readback()?;
         compositor.overlay = Some(OverlayPass::new(
             &compositor.device,
             compositor.memory_types(),
+            compositor.drawn,
+            drawn.0,
+            drawn.1,
+        )?);
+        compositor.squeeze = Some(SqueezePass::new(
+            &compositor.device,
+            compositor.drawn,
             compositor.frame,
             width,
             height,
+            eyes,
         )?);
         Ok(compositor)
     }
@@ -321,7 +355,8 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let mut blits = Vec::new();
         for (index, view) in views.iter().enumerate() {
-            let to = area_for_view(index as u32, views.len() as u32, self.width, self.height);
+            let (width, height) = (self.drawn_width, self.drawn_height);
+            let to = area_for_view(index as u32, views.len() as u32, width, height);
             blits.push(self.blit_for(view, to)?);
         }
         self.record(&blits, on_top, output)?;
@@ -410,7 +445,8 @@ impl Compositor {
         let mut eyes = Vec::new();
         let mut sampled: Vec<vk::Image> = Vec::new();
         for (eye, drawn) in on_top.iter().enumerate() {
-            let area = area_for_view(eye as u32, on_top.len() as u32, self.width, self.height);
+            let (width, height) = (self.drawn_width, self.drawn_height);
+            let area = area_for_view(eye as u32, on_top.len() as u32, width, height);
             eyes.push(EyeDraw {
                 area,
                 layers: self.layer_draws(&drawn.layers, &mut sampled),
@@ -433,7 +469,11 @@ impl Compositor {
         }
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        let drawn_into = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let copied_into = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let drawn_to_copy_into =
+            picture_change(self.drawn, vk::ImageLayout::UNDEFINED, copied_into);
+        let drawn_to_squeeze = picture_change(self.drawn, copied_into, read_by_shaders);
+        let drawn_into = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         let read_from = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
         let mut frame_to_draw_into = self.frame_change(vk::ImageLayout::UNDEFINED, drawn_into);
         if self.frame_is_with_the_encoder {
@@ -459,11 +499,11 @@ impl Compositor {
         unsafe {
             self.device
                 .begin_command_buffer(self.commands, &begin_info)?;
-            self.change(&[frame_to_draw_into]);
+            self.change(&[frame_to_draw_into, drawn_to_copy_into]);
             self.change(&take_from_the_game);
             self.device.cmd_clear_color_image(
                 self.commands,
-                self.frame,
+                self.drawn,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &BLACK,
                 &[WHOLE_IMAGE],
@@ -473,7 +513,7 @@ impl Compositor {
                     self.commands,
                     blit.image,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    self.frame,
+                    self.drawn,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &[blit_region(blit)],
                     vk::Filter::LINEAR,
@@ -490,6 +530,10 @@ impl Compositor {
             }
             self.change(&hide_from_shaders);
             self.change(&give_back_to_the_game);
+            self.change(&[drawn_to_squeeze]);
+            if let Some(pass) = &self.squeeze {
+                pass.draw(&self.device, self.commands);
+            }
             self.change(&[frame_to_read_from]);
             if output == Output::Bytes {
                 self.device.cmd_copy_image_to_buffer(
@@ -532,8 +576,10 @@ impl Compositor {
             .new_layout(to)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE)
+            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+            .dst_access_mask(
+                vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            )
             .image(self.frame)
             .subresource_range(WHOLE_IMAGE)
     }
@@ -602,6 +648,22 @@ impl Compositor {
         unsafe {
             self.device
                 .bind_image_memory(self.frame, self.frame_memory, 0)
+        }?;
+        Ok(())
+    }
+
+    /// The picture everything is drawn into. Only this program uses it, so it is not shared.
+    fn create_drawn(&mut self) -> Result<(), CompositorError> {
+        let usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        let image_info = image_info(self.drawn_width, self.drawn_height, RGBA_SRGB, usage);
+        self.drawn = unsafe { self.device.create_image(&image_info, None) }?;
+        let needs = unsafe { self.device.get_image_memory_requirements(self.drawn) };
+        self.drawn_memory = self.allocate(needs, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        unsafe {
+            self.device
+                .bind_image_memory(self.drawn, self.drawn_memory, 0)
         }?;
         Ok(())
     }
@@ -701,6 +763,11 @@ impl Drop for Compositor {
             if let Some(overlay) = &mut self.overlay {
                 overlay.destroy(&self.device);
             }
+            if let Some(squeeze) = &mut self.squeeze {
+                squeeze.destroy(&self.device);
+            }
+            self.device.destroy_image(self.drawn, None);
+            self.device.free_memory(self.drawn_memory, None);
             self.device.destroy_buffer(self.readback, None);
             self.device.free_memory(self.readback_memory, None);
             self.device.destroy_image(self.frame, None);
@@ -774,6 +841,26 @@ fn source_change(
         .subresource_range(EVERY_LAYER)
 }
 
+/// For a picture only this program uses.
+fn picture_change(
+    image: vk::Image,
+    from: vk::ImageLayout,
+    to: vk::ImageLayout,
+) -> vk::ImageMemoryBarrier<'static> {
+    let any_use = vk::AccessFlags::TRANSFER_WRITE
+        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+        | vk::AccessFlags::SHADER_READ;
+    vk::ImageMemoryBarrier::default()
+        .old_layout(from)
+        .new_layout(to)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .src_access_mask(any_use)
+        .dst_access_mask(any_use)
+        .image(image)
+        .subresource_range(WHOLE_IMAGE)
+}
+
 fn layout_change(
     image: vk::Image,
     from: vk::ImageLayout,
@@ -813,4 +900,82 @@ fn corners(area: Area) -> [vk::Offset3D; 2] {
         z: 1,
     };
     [top_left, bottom_right]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay_pass::OverlayQuad;
+
+    const SENT_WIDTH: u32 = 200;
+    const HEIGHT: u32 = 100;
+    const PICTURE_WIDTH: u32 = 64;
+    /// The picture is white left of this and black right of it.
+    const WHITE_ENDS_AT: u32 = 24;
+
+    /// A menu that fills the eye, so the frame shows the menu's picture and nothing else.
+    fn whole_eye() -> DrawnOnTop {
+        let mut picture_from_quad = [0.0; 16];
+        picture_from_quad[0] = 2.0;
+        picture_from_quad[5] = -2.0;
+        picture_from_quad[10] = 1.0;
+        picture_from_quad[15] = 1.0;
+        let quad = OverlayQuad {
+            picture_from_quad,
+            dot: [0.0; 4],
+            color: [1.0, 0.0, 0.0, 0.0],
+        };
+        DrawnOnTop {
+            layers: Vec::new(),
+            menu: vec![quad],
+        }
+    }
+
+    fn white_then_black() -> Vec<u8> {
+        let mut rgba = Vec::new();
+        for x in 0..PICTURE_WIDTH {
+            let shade = if x < WHITE_ENDS_AT { 255 } else { 0 };
+            rgba.extend_from_slice(&[shade, shade, shade, 255]);
+        }
+        rgba
+    }
+
+    /// How bright the sent frame is at `x`, in its middle row.
+    fn sent_at(compositor: &mut Compositor, x: u32) -> u8 {
+        let picture = white_then_black();
+        compositor
+            .set_overlay_picture(PICTURE_WIDTH, 1, &picture)
+            .unwrap();
+        let rgb = compositor.merge(&[], &[whole_eye()]).unwrap();
+        rgb[((HEIGHT / 2 * SENT_WIDTH + x) * 3) as usize]
+    }
+
+    #[test]
+    fn without_a_squeeze_the_frame_is_the_picture_as_drawn() {
+        let Ok(mut compositor) = Compositor::new(SENT_WIDTH, HEIGHT) else {
+            println!("skipped: Vulkan did not start");
+            return;
+        };
+
+        assert!(sent_at(&mut compositor, 70) > 200);
+        assert!(sent_at(&mut compositor, 80) < 50);
+    }
+
+    #[test]
+    fn a_squeezed_frame_has_the_edge_of_the_picture_narrower() {
+        // The first quarter keeps 0.6 of its width, so white ends at 0.25 * 0.6 + 0.125 * 1.4
+        // of the frame: pixel 65 and not pixel 75.
+        let across = [0.25, 0.5, 1.4, 0.6];
+        let squeeze = [across, [0.0, 1.0, 1.0, 1.0]].concat();
+        let eye: EyeSqueeze = squeeze.try_into().unwrap();
+        let Ok(mut compositor) =
+            Compositor::squeezing((280, HEIGHT), (SENT_WIDTH, HEIGHT), vec![eye])
+        else {
+            println!("skipped: Vulkan did not start");
+            return;
+        };
+
+        assert!(sent_at(&mut compositor, 60) > 200);
+        assert!(sent_at(&mut compositor, 70) < 50);
+    }
 }

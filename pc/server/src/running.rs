@@ -6,8 +6,10 @@ use crate::video_stream::{CARD_SETTINGS, HMD_PICTURE_HEIGHT, HMD_PICTURE_WIDTH};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
-use yume_common::{PcTime, TrackerPoses};
-use yume_compositor::Compositor;
+use yume_common::{
+    DRAWN_EYE_HEIGHT, DRAWN_EYE_WIDTH, Eye, PcTime, SENT_EYE_HEIGHT, TrackerPoses, squeeze_for,
+};
+use yume_compositor::{Compositor, EyeSqueeze};
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, UdpLink};
 use yume_pairing::{Pin, config_file, read_keys, write_keys};
@@ -236,7 +238,10 @@ fn show_games(server: &mut Server, software: bool) -> bool {
         }
         Err(why) => println!("the graphics card's encoder is not used: {why}"),
     }
-    match Compositor::new(PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32) {
+    let sent = (PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32);
+    let bigger = |side: u32| side * DRAWN_EYE_HEIGHT / SENT_EYE_HEIGHT;
+    let drawn = (bigger(sent.0), bigger(sent.1));
+    match Compositor::squeezing(drawn, sent, squeeze_of_both_eyes()) {
         Ok(compositor) => {
             println!("games are encoded on the processor at {PICTURE_WIDTH}x{PICTURE_HEIGHT}");
             server.show_games_with(compositor);
@@ -246,8 +251,22 @@ fn show_games(server: &mut Server, software: bool) -> bool {
     false
 }
 
+/// Every picture for the HMD is squeezed the same way, and the HMD undoes it.
+fn squeeze_of_both_eyes() -> Vec<EyeSqueeze> {
+    let mut eyes = Vec::new();
+    for eye in [Eye::Left, Eye::Right] {
+        let (across, down) = squeeze_for(eye);
+        let [a, b, c, d] = across.numbers();
+        let [e, f, g, h] = down.numbers();
+        eyes.push([a, b, c, d, e, f, g, h]);
+    }
+    eyes
+}
+
 fn compositor_and_card_encoder() -> Result<(Compositor, CardEncoder), String> {
-    let compositor = match Compositor::new(HMD_PICTURE_WIDTH, HMD_PICTURE_HEIGHT) {
+    let drawn = (2 * DRAWN_EYE_WIDTH, DRAWN_EYE_HEIGHT);
+    let sent = (HMD_PICTURE_WIDTH, HMD_PICTURE_HEIGHT);
+    let compositor = match Compositor::squeezing(drawn, sent, squeeze_of_both_eyes()) {
         Ok(compositor) => compositor,
         Err(error) => return Err(format!("Vulkan did not start: {error:?}")),
     };

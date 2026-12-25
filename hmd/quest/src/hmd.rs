@@ -47,7 +47,6 @@ pub struct Hmd {
     /// None on an HMD that can't show the room. The menu then floats in the dark.
     room: Option<Room>,
     eye_screens: Vec<EyeScreen>,
-    eye_size: (u32, u32),
     controllers: Controllers,
     floor: xr::Space,
     head: xr::Space,
@@ -84,17 +83,12 @@ impl Hmd {
             session.create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)?;
 
         let mut eye_screens = Vec::new();
-        let mut eye_size = (0, 0);
         for size in instance.enumerate_view_configuration_views(system, TWO_EYES)? {
-            eye_size = (
-                size.recommended_image_rect_width,
-                size.recommended_image_rect_height,
-            );
             eye_screens.push(EyeScreen::new(
                 &session,
                 &graphics.gl,
-                eye_size.0,
-                eye_size.1,
+                size.recommended_image_rect_width,
+                size.recommended_image_rect_height,
             )?);
         }
 
@@ -102,7 +96,6 @@ impl Hmd {
             status: HmdStatus::Waiting,
             room: show_room(&instance, &session),
             eye_screens,
-            eye_size,
             controllers: Controllers::new(&instance, &session)?,
             floor,
             head,
@@ -176,11 +169,6 @@ impl Hmd {
             head: self.find_head(display_time)?,
             inputs: self.controllers.inputs(&self.session)?,
         })
-    }
-
-    /// How many pixels the HMD wants for one eye.
-    pub fn eye_size(&self) -> (u32, u32) {
-        self.eye_size
     }
 
     pub fn buzz(&self, vibration: &Vibration) -> xr::Result<()> {
