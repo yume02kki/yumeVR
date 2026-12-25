@@ -11,9 +11,34 @@ pub fn copy_into(target: &mut [c_char], text: &str) {
     target[length] = 0;
 }
 
+pub fn read_from(source: &[c_char]) -> String {
+    let mut bytes = Vec::new();
+    for character in source {
+        if *character == 0 {
+            break;
+        }
+        bytes.push(*character as u8);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_read_up_to_the_first_zero() {
+        let source = [121, 117, 109, 101, 0, 7, 7, 7];
+
+        assert_eq!(read_from(&source), "yume");
+    }
+
+    #[test]
+    fn text_without_a_zero_is_read_to_the_end() {
+        let source = [121, 117, 109, 101];
+
+        assert_eq!(read_from(&source), "yume");
+    }
 
     #[test]
     fn text_is_copied_and_ends_with_a_zero() {

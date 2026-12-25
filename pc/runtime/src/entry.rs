@@ -2,10 +2,11 @@
 //! either null or points at a valid value of its type, so each is checked for null and then used.
 
 use crate::runtime::{
-    API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, RUNTIME_NAME, RUNTIME_VERSION, Runtime,
+    API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, MAX_LAYERS, MAX_SWAPCHAIN_HEIGHT,
+    MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION, Runtime, SYSTEM_NAME,
     VULKAN_EXTENSION,
 };
-use crate::text::copy_into;
+use crate::text::{copy_into, read_from};
 use crate::unsupported::{Stub, stub_for};
 use openxr_sys as xr;
 use openxr_sys::Handle;
@@ -138,6 +139,24 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrGetVulkanGraphicsDeviceKHR" => get_vulkan_graphics_device as *const (),
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
+        "xrGetSystemProperties" => get_system_properties as *const (),
+        "xrEnumerateReferenceSpaces" => enumerate_reference_spaces as *const (),
+        "xrCreateReferenceSpace" => create_reference_space as *const (),
+        "xrCreateActionSpace" => create_action_space as *const (),
+        "xrDestroySpace" => destroy_space as *const (),
+        "xrStringToPath" => string_to_path as *const (),
+        "xrPathToString" => path_to_string as *const (),
+        "xrCreateActionSet" => create_action_set as *const (),
+        "xrDestroyActionSet" => destroy_action_set as *const (),
+        "xrCreateAction" => create_action as *const (),
+        "xrDestroyAction" => destroy_action as *const (),
+        "xrSuggestInteractionProfileBindings" => suggest_bindings as *const (),
+        "xrAttachSessionActionSets" => attach_action_sets as *const (),
+        "xrSyncActions" => sync_actions as *const (),
+        "xrGetActionStateBoolean" => get_action_state_boolean as *const (),
+        "xrGetActionStateFloat" => get_action_state_float as *const (),
+        "xrGetActionStateVector2f" => get_action_state_vector2f as *const (),
+        "xrGetActionStatePose" => get_action_state_pose as *const (),
         _ => return None,
     };
     Some(address)
@@ -463,6 +482,310 @@ unsafe extern "system" fn destroy_session(session: xr::Session) -> xr::Result {
     result_of(runtime().destroy_session(session.into_raw()))
 }
 
+unsafe extern "system" fn get_system_properties(
+    instance: xr::Instance,
+    system_id: xr::SystemId,
+    properties: *mut xr::SystemProperties,
+) -> xr::Result {
+    let Some(properties) = (unsafe { properties.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    if let Err(error) = runtime().check_system(instance.into_raw(), system_id.into_raw()) {
+        return error;
+    }
+    properties.system_id = system_id;
+    properties.vendor_id = 0;
+    copy_into(&mut properties.system_name, SYSTEM_NAME);
+    properties.graphics_properties = xr::SystemGraphicsProperties {
+        max_swapchain_image_height: MAX_SWAPCHAIN_HEIGHT,
+        max_swapchain_image_width: MAX_SWAPCHAIN_WIDTH,
+        max_layer_count: MAX_LAYERS,
+    };
+    properties.tracking_properties = xr::SystemTrackingProperties {
+        orientation_tracking: xr::TRUE,
+        position_tracking: xr::TRUE,
+    };
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn enumerate_reference_spaces(
+    session: xr::Session,
+    capacity: u32,
+    count_output: *mut u32,
+    spaces: *mut xr::ReferenceSpaceType,
+) -> xr::Result {
+    if let Err(error) = runtime().check_session(session.into_raw()) {
+        return error;
+    }
+    unsafe { write_list(&REFERENCE_SPACES, capacity, count_output, spaces) }
+}
+
+unsafe extern "system" fn create_reference_space(
+    session: xr::Session,
+    create_info: *const xr::ReferenceSpaceCreateInfo,
+    space: *mut xr::Space,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(space) = (unsafe { space.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let kind = create_info.reference_space_type;
+    let offset = create_info.pose_in_reference_space;
+    match runtime().create_reference_space(session.into_raw(), kind, offset) {
+        Ok(handle) => {
+            *space = xr::Space::from_raw(handle);
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn create_action_space(
+    session: xr::Session,
+    create_info: *const xr::ActionSpaceCreateInfo,
+    space: *mut xr::Space,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(space) = (unsafe { space.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let action = create_info.action.into_raw();
+    let offset = create_info.pose_in_action_space;
+    match runtime().create_action_space(session.into_raw(), action, offset) {
+        Ok(handle) => {
+            *space = xr::Space::from_raw(handle);
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn destroy_space(space: xr::Space) -> xr::Result {
+    result_of(runtime().destroy_space(space.into_raw()))
+}
+
+unsafe extern "system" fn string_to_path(
+    instance: xr::Instance,
+    path_string: *const c_char,
+    path: *mut xr::Path,
+) -> xr::Result {
+    let Some(path) = (unsafe { path.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    if path_string.is_null() {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let Ok(text) = unsafe { CStr::from_ptr(path_string) }.to_str() else {
+        return xr::Result::ERROR_PATH_FORMAT_INVALID;
+    };
+    match runtime().string_to_path(instance.into_raw(), text) {
+        Ok(number) => {
+            *path = xr::Path::from_raw(number);
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn path_to_string(
+    instance: xr::Instance,
+    path: xr::Path,
+    capacity: u32,
+    count_output: *mut u32,
+    buffer: *mut c_char,
+) -> xr::Result {
+    let text = match runtime().path_to_string(instance.into_raw(), path.into_raw()) {
+        Ok(text) => text,
+        Err(error) => return error,
+    };
+    let mut characters = Vec::new();
+    for byte in text.bytes() {
+        characters.push(byte as c_char);
+    }
+    characters.push(0);
+    unsafe { write_list(&characters, capacity, count_output, buffer) }
+}
+
+unsafe extern "system" fn create_action_set(
+    instance: xr::Instance,
+    create_info: *const xr::ActionSetCreateInfo,
+    action_set: *mut xr::ActionSet,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(action_set) = (unsafe { action_set.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let name = read_from(&create_info.action_set_name);
+    match runtime().create_action_set(instance.into_raw(), &name) {
+        Ok(handle) => {
+            *action_set = xr::ActionSet::from_raw(handle);
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn destroy_action_set(action_set: xr::ActionSet) -> xr::Result {
+    result_of(runtime().destroy_action_set(action_set.into_raw()))
+}
+
+unsafe extern "system" fn create_action(
+    action_set: xr::ActionSet,
+    create_info: *const xr::ActionCreateInfo,
+    action: *mut xr::Action,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(action) = (unsafe { action.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let name = read_from(&create_info.action_name);
+    let kind = create_info.action_type;
+    match runtime().create_action(action_set.into_raw(), &name, kind) {
+        Ok(handle) => {
+            *action = xr::Action::from_raw(handle);
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn destroy_action(action: xr::Action) -> xr::Result {
+    result_of(runtime().destroy_action(action.into_raw()))
+}
+
+unsafe extern "system" fn suggest_bindings(
+    instance: xr::Instance,
+    suggested_bindings: *const xr::InteractionProfileSuggestedBinding,
+) -> xr::Result {
+    let Some(suggested_bindings) = (unsafe { suggested_bindings.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let profile = suggested_bindings.interaction_profile.into_raw();
+    result_of(runtime().suggest_bindings(instance.into_raw(), profile))
+}
+
+unsafe extern "system" fn attach_action_sets(
+    session: xr::Session,
+    attach_info: *const xr::SessionActionSetsAttachInfo,
+) -> xr::Result {
+    let Some(attach_info) = (unsafe { attach_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    if attach_info.action_sets.is_null() {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let count = attach_info.count_action_sets as usize;
+    let action_sets = unsafe { std::slice::from_raw_parts(attach_info.action_sets, count) };
+    let mut handles = Vec::new();
+    for action_set in action_sets {
+        handles.push(action_set.into_raw());
+    }
+    result_of(runtime().attach_action_sets(session.into_raw(), &handles))
+}
+
+unsafe extern "system" fn sync_actions(
+    session: xr::Session,
+    sync_info: *const xr::ActionsSyncInfo,
+) -> xr::Result {
+    if sync_info.is_null() {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    result_of(runtime().sync_actions(session.into_raw()))
+}
+
+unsafe fn check_state_request(
+    session: xr::Session,
+    get_info: *const xr::ActionStateGetInfo,
+    kind: xr::ActionType,
+) -> Result<(), xr::Result> {
+    let Some(get_info) = (unsafe { get_info.as_ref() }) else {
+        return Err(xr::Result::ERROR_VALIDATION_FAILURE);
+    };
+    let action = get_info.action.into_raw();
+    runtime().check_action_state(session.into_raw(), action, kind)
+}
+
+unsafe extern "system" fn get_action_state_boolean(
+    session: xr::Session,
+    get_info: *const xr::ActionStateGetInfo,
+    state: *mut xr::ActionStateBoolean,
+) -> xr::Result {
+    let Some(state) = (unsafe { state.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let kind = xr::ActionType::BOOLEAN_INPUT;
+    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
+        return error;
+    }
+    state.current_state = xr::FALSE;
+    state.changed_since_last_sync = xr::FALSE;
+    state.last_change_time = xr::Time::from_nanos(0);
+    state.is_active = xr::FALSE;
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn get_action_state_float(
+    session: xr::Session,
+    get_info: *const xr::ActionStateGetInfo,
+    state: *mut xr::ActionStateFloat,
+) -> xr::Result {
+    let Some(state) = (unsafe { state.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let kind = xr::ActionType::FLOAT_INPUT;
+    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
+        return error;
+    }
+    state.current_state = 0.0;
+    state.changed_since_last_sync = xr::FALSE;
+    state.last_change_time = xr::Time::from_nanos(0);
+    state.is_active = xr::FALSE;
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn get_action_state_vector2f(
+    session: xr::Session,
+    get_info: *const xr::ActionStateGetInfo,
+    state: *mut xr::ActionStateVector2f,
+) -> xr::Result {
+    let Some(state) = (unsafe { state.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let kind = xr::ActionType::VECTOR2F_INPUT;
+    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
+        return error;
+    }
+    state.current_state = xr::Vector2f { x: 0.0, y: 0.0 };
+    state.changed_since_last_sync = xr::FALSE;
+    state.last_change_time = xr::Time::from_nanos(0);
+    state.is_active = xr::FALSE;
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn get_action_state_pose(
+    session: xr::Session,
+    get_info: *const xr::ActionStateGetInfo,
+    state: *mut xr::ActionStatePose,
+) -> xr::Result {
+    let Some(state) = (unsafe { state.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let kind = xr::ActionType::POSE_INPUT;
+    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
+        return error;
+    }
+    state.is_active = xr::FALSE;
+    xr::Result::SUCCESS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,5 +973,72 @@ mod tests {
         assert!(unsafe { chain_has(&something_else, wanted) });
         assert!(!unsafe { chain_has(&vulkan, xr::StructureType::SYSTEM_GET_INFO) });
         assert!(!unsafe { chain_has(null(), wanted) });
+    }
+
+    fn create_test_instance() -> xr::Instance {
+        let mut application_info: xr::ApplicationInfo = unsafe { std::mem::zeroed() };
+        application_info.api_version = API_VERSION;
+        let create_info = xr::InstanceCreateInfo {
+            ty: xr::StructureType::INSTANCE_CREATE_INFO,
+            next: null(),
+            create_flags: xr::InstanceCreateFlags::EMPTY,
+            application_info,
+            enabled_api_layer_count: 0,
+            enabled_api_layer_names: null(),
+            enabled_extension_count: 0,
+            enabled_extension_names: null(),
+        };
+        let mut instance = xr::Instance::NULL;
+        let result = unsafe { create_instance(&create_info, &mut instance) };
+        assert_eq!(result, xr::Result::SUCCESS);
+        instance
+    }
+
+    fn check_paths(instance: xr::Instance) {
+        let text = CString::new("/user/hand/left").unwrap();
+        let mut path = xr::Path::NULL;
+        let mut count = 0;
+        let mut buffer = [7; 32];
+
+        let made = unsafe { string_to_path(instance, text.as_ptr(), &mut path) };
+        let read = unsafe { path_to_string(instance, path, 32, &mut count, buffer.as_mut_ptr()) };
+
+        assert_eq!(made, xr::Result::SUCCESS);
+        assert_eq!(read, xr::Result::SUCCESS);
+        assert_eq!(count, 16);
+        assert_eq!(read_from(&buffer), "/user/hand/left");
+    }
+
+    fn check_actions(instance: xr::Instance) {
+        let mut set_info: xr::ActionSetCreateInfo = unsafe { std::mem::zeroed() };
+        copy_into(&mut set_info.action_set_name, "gameplay");
+        let mut action_info: xr::ActionCreateInfo = unsafe { std::mem::zeroed() };
+        copy_into(&mut action_info.action_name, "grab");
+        action_info.action_type = xr::ActionType::FLOAT_INPUT;
+        let mut action_set = xr::ActionSet::NULL;
+        let mut action = xr::Action::NULL;
+
+        let made_set = unsafe { create_action_set(instance, &set_info, &mut action_set) };
+        let made_action = unsafe { create_action(action_set, &action_info, &mut action) };
+        let same_name = unsafe { create_action(action_set, &action_info, &mut action) };
+
+        assert_eq!(made_set, xr::Result::SUCCESS);
+        assert_eq!(made_action, xr::Result::SUCCESS);
+        assert_eq!(same_name, xr::Result::ERROR_NAME_DUPLICATED);
+        assert_eq!(unsafe { destroy_action(action) }, xr::Result::SUCCESS);
+        assert_eq!(
+            unsafe { destroy_action_set(action_set) },
+            xr::Result::SUCCESS
+        );
+    }
+
+    #[test]
+    fn paths_and_actions_work_through_the_c_functions() {
+        let instance = create_test_instance();
+
+        check_paths(instance);
+        check_actions(instance);
+
+        assert_eq!(unsafe { destroy_instance(instance) }, xr::Result::SUCCESS);
     }
 }

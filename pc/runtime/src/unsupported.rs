@@ -8,13 +8,8 @@ pub fn stub_for(name: &str) -> Option<Stub> {
         "xrPollEvent" => poll_event,
         "xrResultToString" => result_to_string,
         "xrStructureTypeToString" => structure_type_to_string,
-        "xrGetSystemProperties" => get_system_properties,
-        "xrEnumerateReferenceSpaces" => enumerate_reference_spaces,
-        "xrCreateReferenceSpace" => create_reference_space,
         "xrGetReferenceSpaceBoundsRect" => get_reference_space_bounds_rect,
-        "xrCreateActionSpace" => create_action_space,
         "xrLocateSpace" => locate_space,
-        "xrDestroySpace" => destroy_space,
         "xrEnumerateSwapchainFormats" => enumerate_swapchain_formats,
         "xrCreateSwapchain" => create_swapchain,
         "xrDestroySwapchain" => destroy_swapchain,
@@ -29,20 +24,7 @@ pub fn stub_for(name: &str) -> Option<Stub> {
         "xrBeginFrame" => begin_frame,
         "xrEndFrame" => end_frame,
         "xrLocateViews" => locate_views,
-        "xrStringToPath" => string_to_path,
-        "xrPathToString" => path_to_string,
-        "xrCreateActionSet" => create_action_set,
-        "xrDestroyActionSet" => destroy_action_set,
-        "xrCreateAction" => create_action,
-        "xrDestroyAction" => destroy_action,
-        "xrSuggestInteractionProfileBindings" => suggest_interaction_profile_bindings,
-        "xrAttachSessionActionSets" => attach_session_action_sets,
         "xrGetCurrentInteractionProfile" => get_current_interaction_profile,
-        "xrGetActionStateBoolean" => get_action_state_boolean,
-        "xrGetActionStateFloat" => get_action_state_float,
-        "xrGetActionStateVector2f" => get_action_state_vector_2f,
-        "xrGetActionStatePose" => get_action_state_pose,
-        "xrSyncActions" => sync_actions,
         "xrEnumerateBoundSourcesForAction" => enumerate_bound_sources_for_action,
         "xrGetInputSourceLocalizedName" => get_input_source_localized_name,
         "xrApplyHapticFeedback" => apply_haptic_feedback,
@@ -69,32 +51,12 @@ extern "system" fn structure_type_to_string() -> xr::Result {
     not_built("xrStructureTypeToString")
 }
 
-extern "system" fn get_system_properties() -> xr::Result {
-    not_built("xrGetSystemProperties")
-}
-
-extern "system" fn enumerate_reference_spaces() -> xr::Result {
-    not_built("xrEnumerateReferenceSpaces")
-}
-
-extern "system" fn create_reference_space() -> xr::Result {
-    not_built("xrCreateReferenceSpace")
-}
-
 extern "system" fn get_reference_space_bounds_rect() -> xr::Result {
     not_built("xrGetReferenceSpaceBoundsRect")
 }
 
-extern "system" fn create_action_space() -> xr::Result {
-    not_built("xrCreateActionSpace")
-}
-
 extern "system" fn locate_space() -> xr::Result {
     not_built("xrLocateSpace")
-}
-
-extern "system" fn destroy_space() -> xr::Result {
-    not_built("xrDestroySpace")
 }
 
 extern "system" fn enumerate_swapchain_formats() -> xr::Result {
@@ -153,60 +115,8 @@ extern "system" fn locate_views() -> xr::Result {
     not_built("xrLocateViews")
 }
 
-extern "system" fn string_to_path() -> xr::Result {
-    not_built("xrStringToPath")
-}
-
-extern "system" fn path_to_string() -> xr::Result {
-    not_built("xrPathToString")
-}
-
-extern "system" fn create_action_set() -> xr::Result {
-    not_built("xrCreateActionSet")
-}
-
-extern "system" fn destroy_action_set() -> xr::Result {
-    not_built("xrDestroyActionSet")
-}
-
-extern "system" fn create_action() -> xr::Result {
-    not_built("xrCreateAction")
-}
-
-extern "system" fn destroy_action() -> xr::Result {
-    not_built("xrDestroyAction")
-}
-
-extern "system" fn suggest_interaction_profile_bindings() -> xr::Result {
-    not_built("xrSuggestInteractionProfileBindings")
-}
-
-extern "system" fn attach_session_action_sets() -> xr::Result {
-    not_built("xrAttachSessionActionSets")
-}
-
 extern "system" fn get_current_interaction_profile() -> xr::Result {
     not_built("xrGetCurrentInteractionProfile")
-}
-
-extern "system" fn get_action_state_boolean() -> xr::Result {
-    not_built("xrGetActionStateBoolean")
-}
-
-extern "system" fn get_action_state_float() -> xr::Result {
-    not_built("xrGetActionStateFloat")
-}
-
-extern "system" fn get_action_state_vector_2f() -> xr::Result {
-    not_built("xrGetActionStateVector2f")
-}
-
-extern "system" fn get_action_state_pose() -> xr::Result {
-    not_built("xrGetActionStatePose")
-}
-
-extern "system" fn sync_actions() -> xr::Result {
-    not_built("xrSyncActions")
 }
 
 extern "system" fn enumerate_bound_sources_for_action() -> xr::Result {
