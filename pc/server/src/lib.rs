@@ -1,0 +1,15 @@
+//! The PC side. `RunningServer` connects the modules together; main.rs and yume-app both run it.
+
+mod games;
+mod running;
+mod server;
+mod sound;
+mod sound_devices;
+mod status;
+mod test_picture;
+mod video_stream;
+
+pub use running::{Report, RunningServer, Setup};
+pub use sound::SoundStatus;
+pub use status::{Status, status_line};
+pub use video_stream::VideoStatus;

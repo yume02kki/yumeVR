@@ -1,0 +1,21 @@
+# yume-app
+
+The yumeVR window. Starting it starts the server too, so this is the one program to run.
+
+```
+yume-app [software]
+```
+
+`software` means the same as for `yume-server`: encode on the processor. Use it with `yume-mock`.
+
+- **Welcome** shows while no headset is connected, with this PC's address to type on the Quest.
+- **Ready** shows the headset and both controllers, green while they are tracked, and a line about
+  video, sound, the mic and running games.
+- The ☰ menu opens the tracker screen and exits. Rows that say "Not built yet" do nothing.
+- **Pair tracker** only explains that Vive trackers are not supported yet (#36).
+
+The server runs in a second thread (`server_thread.rs`) and hands a `Report` to the window five
+times a second. The window is drawn with `egui`: every screen is in `screens.rs`, drawn at fixed
+places to match the design, with colors and fonts from `look.rs`.
+
+The font is Nunito, in `fonts/`, under the licence in `fonts/OFL.txt`.

@@ -1,0 +1,9 @@
+[package]
+name = "yume-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+yume-net = { path = "../../shared/net" }
+yume-server = { path = "../server" }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "wayland"] }
