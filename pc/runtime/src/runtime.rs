@@ -1,17 +1,21 @@
 use crate::actions::Actions;
+use crate::bindings::{
+    Binding, Source, Suggestion, choose_profile, parse_binding, readable_name, side_of,
+};
 use crate::frames::{Begun, FrameTiming, Frames};
+use crate::input::{Inputs, Value};
 use crate::log::log;
 use crate::paths::Paths;
-use crate::pose_math::{from_common, to_common};
-use crate::spaces::{Origin, Space, locate};
+use crate::pose_math::from_common;
+use crate::spaces::{Origin, Poses, Space, locate};
 use crate::swapchains::{LayerView, Swapchain, SwapchainRequest, check_request};
 use openxr_sys as xr;
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use yume_ipc::{
-    DEFAULT_ANSWER_WAIT, FrameView, GameFrame, IpcClient, IpcError, MOST_VIEWS_IN_A_FRAME,
-    SwapchainInfo,
+    Buzz, DEFAULT_ANSWER_WAIT, FrameView, GameFrame, IpcClient, IpcError, MOST_VIEWS_IN_A_FRAME,
+    Side, SwapchainInfo, Tracking,
 };
 
 pub const RUNTIME_NAME: &str = "yumeVR";
@@ -33,6 +37,8 @@ pub const EYE_DISTANCE: f32 = 0.063;
 pub const HALF_FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_4;
 
 const ROTATION_LENGTH_TOLERANCE: f32 = 0.01;
+const UNTIMED_BUZZ_MILLIS: u16 = 20;
+const NANOS_PER_MILLI: i64 = 1_000_000;
 
 pub struct Runtime {
     socket_path: PathBuf,
@@ -43,8 +49,9 @@ pub struct Runtime {
 struct Instance {
     handle: u64,
     server: Option<IpcClient>,
-    head: Option<xr::Posef>,
+    tracking: Tracking,
     server_is_answering: bool,
+    suggestions: Vec<Suggestion>,
     session: Option<Session>,
     paths: Paths,
     actions: Actions,
@@ -56,6 +63,10 @@ struct Session {
     spaces: Vec<Space>,
     swapchains: Vec<Swapchain>,
     action_sets_attached: bool,
+    bindings: Vec<Binding>,
+    profile: Option<String>,
+    profile_change_unread: bool,
+    inputs: Inputs,
     state: xr::SessionState,
     running: bool,
     frames: Frames,
@@ -66,6 +77,12 @@ struct Session {
 pub struct StateChange {
     pub session: u64,
     pub state: xr::SessionState,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Synced {
+    Focused,
+    NotFocused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,9 +103,33 @@ impl Instance {
         let Some(session) = &self.session else {
             return Err(xr::Result::ERROR_HANDLE_INVALID);
         };
-        match session.spaces.iter().find(|known| known.handle == space) {
-            Some(found) => Ok(*found),
-            None => Err(xr::Result::ERROR_HANDLE_INVALID),
+        let Some(found) = session.spaces.iter().find(|known| known.handle == space) else {
+            return Err(xr::Result::ERROR_HANDLE_INVALID);
+        };
+        let mut found = *found;
+        if let Origin::Action { action, side } = found.origin
+            && let Some(hand) = hand_posing_for(&session.bindings, action, side)
+        {
+            found.origin = Origin::Hand(hand);
+        }
+        Ok(found)
+    }
+
+    fn poses(&self) -> Poses {
+        Poses {
+            head: self.tracking.head.map(from_common),
+            left_hand: self.tracking.left.pose.map(from_common),
+            right_hand: self.tracking.right.pose.map(from_common),
+        }
+    }
+
+    fn side_from_path(&self, path: u64) -> Result<Option<Side>, xr::Result> {
+        if path == 0 {
+            return Ok(None);
+        }
+        match side_of(self.paths.text_of(path)?) {
+            Some(side) => Ok(Some(side)),
+            None => Err(xr::Result::ERROR_PATH_UNSUPPORTED),
         }
     }
 
@@ -121,7 +162,7 @@ impl Instance {
 
     fn frame_for_the_server(&mut self, views: &[LayerView]) -> Result<GameFrame, xr::Result> {
         let mut frame = GameFrame {
-            head: self.head.map(to_common),
+            head: self.tracking.head,
             views: Vec::new(),
         };
         for view in views {
@@ -142,20 +183,20 @@ impl Instance {
         Ok(frame)
     }
 
-    fn ask_for_the_head(&mut self) {
+    fn ask_where_everything_is(&mut self) {
         let Some(server) = &mut self.server else {
             return;
         };
-        match server.head_pose() {
-            Ok(head) => {
-                self.head = head.map(from_common);
+        match server.tracking() {
+            Ok(tracking) => {
+                self.tracking = tracking;
                 self.server_is_answering = true;
             }
             Err(error) => {
                 if self.server_is_answering {
                     log(&format!("yume-server stopped answering: {error:?}"));
                 }
-                self.head = None;
+                self.tracking = Tracking::NOTHING;
                 self.server_is_answering = false;
             }
         }
@@ -215,7 +256,8 @@ impl Runtime {
         self.instance = Some(Instance {
             handle,
             server: None,
-            head: None,
+            tracking: Tracking::NOTHING,
+            suggestions: Vec::new(),
             server_is_answering: true,
             session: None,
             paths: Paths::default(),
@@ -295,19 +337,19 @@ impl Runtime {
             log("the game opened a session before asking for the HMD");
             return Err(xr::Result::ERROR_SYSTEM_INVALID);
         };
-        match server.head_pose() {
+        let tracking = server.tracking();
+        if let Ok(tracking) = tracking {
+            existing.tracking = tracking;
+        }
+        match tracking.map(|tracking| tracking.head) {
             Ok(Some(head)) => {
-                existing.head = Some(from_common(head));
                 let position = head.position;
                 log(&format!(
                     "session opened; the head is at x {:.2} y {:.2} z {:.2}",
                     position.x, position.y, position.z
                 ));
             }
-            Ok(None) => {
-                existing.head = None;
-                log("session opened; no HMD is being tracked yet");
-            }
+            Ok(None) => log("session opened; no HMD is being tracked yet"),
             Err(error) => {
                 log(&format!("yume-server stopped answering: {error:?}"));
                 return Err(xr::Result::ERROR_RUNTIME_FAILURE);
@@ -318,6 +360,10 @@ impl Runtime {
             spaces: Vec::new(),
             swapchains: Vec::new(),
             action_sets_attached: false,
+            bindings: Vec::new(),
+            profile: None,
+            profile_change_unread: false,
+            inputs: Inputs::default(),
             state: xr::SessionState::UNKNOWN,
             running: false,
             frames: Frames::default(),
@@ -544,18 +590,20 @@ impl Runtime {
         &mut self,
         session: u64,
         action: u64,
+        hand_path: u64,
         offset: xr::Posef,
     ) -> Result<u64, xr::Result> {
         let handle = self.new_handle();
         let instance = self.only_instance()?;
         instance.session(session)?;
+        let side = instance.side_from_path(hand_path)?;
         if instance.actions.kind_of(action)? != xr::ActionType::POSE_INPUT {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
         check_rotation(offset)?;
         instance.session(session)?.spaces.push(Space {
             handle,
-            origin: Origin::Action,
+            origin: Origin::Action { action, side },
             offset,
         });
         Ok(handle)
@@ -579,7 +627,7 @@ impl Runtime {
     pub fn update_head(&mut self, session: u64) -> Result<(), xr::Result> {
         let instance = self.only_instance()?;
         instance.session(session)?;
-        instance.ask_for_the_head();
+        instance.ask_where_everything_is();
         Ok(())
     }
 
@@ -587,7 +635,7 @@ impl Runtime {
         let instance = self.only_instance()?;
         let space = instance.space(space)?;
         let base = instance.space(base)?;
-        Ok(locate(&space, &base, instance.head))
+        Ok(locate(&space, &base, &instance.poses()))
     }
 
     pub fn locate_views(
@@ -602,8 +650,9 @@ impl Runtime {
             return Err(xr::Result::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
         }
         let base = instance.space(base)?;
-        let left = locate(&eye_space(-EYE_DISTANCE / 2.0), &base, instance.head);
-        let right = locate(&eye_space(EYE_DISTANCE / 2.0), &base, instance.head);
+        let poses = instance.poses();
+        let left = locate(&eye_space(-EYE_DISTANCE / 2.0), &base, &poses);
+        let right = locate(&eye_space(EYE_DISTANCE / 2.0), &base, &poses);
         match (left, right) {
             (Some(left), Some(right)) => Ok(Some([left, right])),
             _ => Ok(None),
@@ -646,8 +695,31 @@ impl Runtime {
         self.only_instance()?.actions.remove_action(action)
     }
 
-    pub fn suggest_bindings(&mut self, instance: u64, profile: u64) -> Result<(), xr::Result> {
-        self.checked_instance(instance)?.paths.text_of(profile)?;
+    pub fn suggest_bindings(
+        &mut self,
+        instance: u64,
+        profile: u64,
+        suggested: &[(u64, u64)],
+    ) -> Result<(), xr::Result> {
+        let instance = self.checked_instance(instance)?;
+        let profile = String::from(instance.paths.text_of(profile)?);
+        let mut bindings = Vec::new();
+        for (action, path) in suggested {
+            instance.actions.kind_of(*action)?;
+            let path = instance.paths.text_of(*path)?;
+            if let Some((side, source)) = parse_binding(path) {
+                bindings.push(Binding {
+                    action: *action,
+                    path: String::from(path),
+                    side,
+                    source,
+                });
+            }
+        }
+        instance
+            .suggestions
+            .retain(|suggestion| suggestion.profile != profile);
+        instance.suggestions.push(Suggestion { profile, bindings });
         Ok(())
     }
 
@@ -664,23 +736,71 @@ impl Runtime {
                 return Err(xr::Result::ERROR_HANDLE_INVALID);
             }
         }
-        instance.session(session)?.action_sets_attached = true;
-        Ok(())
-    }
-
-    pub fn sync_actions(&mut self, session: u64) -> Result<(), xr::Result> {
-        if !self.only_instance()?.session(session)?.action_sets_attached {
-            return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        let chosen = choose_profile(&instance.suggestions).cloned();
+        let session = instance.session(session)?;
+        session.action_sets_attached = true;
+        if let Some(chosen) = chosen {
+            log(&format!("controllers act as {}", chosen.profile));
+            session.bindings = chosen.bindings;
+            session.profile = Some(chosen.profile);
+            session.profile_change_unread = true;
         }
         Ok(())
     }
 
-    pub fn check_action_state(
+    pub fn poll_profile_change(&mut self, instance: u64) -> Result<Option<u64>, xr::Result> {
+        let Some(session) = &mut self.checked_instance(instance)?.session else {
+            return Ok(None);
+        };
+        if !session.profile_change_unread {
+            return Ok(None);
+        }
+        session.profile_change_unread = false;
+        Ok(Some(session.handle))
+    }
+
+    pub fn current_profile(&mut self, session: u64, hand_path: u64) -> Result<u64, xr::Result> {
+        let instance = self.only_instance()?;
+        if !instance.session(session)?.action_sets_attached {
+            return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        }
+        if instance.side_from_path(hand_path)?.is_none() {
+            return Ok(0);
+        }
+        match instance.session(session)?.profile.clone() {
+            Some(profile) => instance.paths.number_for(&profile),
+            None => Ok(0),
+        }
+    }
+
+    pub fn sync_actions(&mut self, session: u64, now_nanos: i64) -> Result<Synced, xr::Result> {
+        let instance = self.only_instance()?;
+        let tracking = instance.tracking;
+        let actions = &instance.actions;
+        let session = match &mut instance.session {
+            Some(existing) if existing.handle == session => existing,
+            _ => return Err(xr::Result::ERROR_HANDLE_INVALID),
+        };
+        if !session.action_sets_attached {
+            return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        }
+        if session.state != xr::SessionState::FOCUSED {
+            session.inputs.release_everything();
+            return Ok(Synced::NotFocused);
+        }
+        session
+            .inputs
+            .sync(&session.bindings, actions, &tracking, now_nanos);
+        Ok(Synced::Focused)
+    }
+
+    pub fn action_value(
         &mut self,
         session: u64,
         action: u64,
         wanted: xr::ActionType,
-    ) -> Result<(), xr::Result> {
+        hand_path: u64,
+    ) -> Result<Value, xr::Result> {
         let instance = self.only_instance()?;
         if !instance.session(session)?.action_sets_attached {
             return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
@@ -688,7 +808,88 @@ impl Runtime {
         if instance.actions.kind_of(action)? != wanted {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
+        let side = instance.side_from_path(hand_path)?;
+        Ok(instance.session(session)?.inputs.value(action, side))
+    }
+
+    pub fn vibrate(
+        &mut self,
+        session: u64,
+        action: u64,
+        hand_path: u64,
+        strength: f32,
+        length_nanos: i64,
+    ) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        if !instance.session(session)?.action_sets_attached {
+            return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        }
+        if instance.actions.kind_of(action)? != xr::ActionType::VIBRATION_OUTPUT {
+            return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
+        }
+        let wanted_side = instance.side_from_path(hand_path)?;
+        let mut sides = Vec::new();
+        for binding in &instance.session(session)?.bindings {
+            let is_this_buzz = binding.action == action && binding.source == Source::Vibration;
+            let is_wanted = wanted_side.is_none() || wanted_side == Some(binding.side);
+            if is_this_buzz && is_wanted && !sides.contains(&binding.side) {
+                sides.push(binding.side);
+            }
+        }
+        for side in sides {
+            let buzz = Buzz {
+                side,
+                strength: strength.clamp(0.0, 1.0),
+                length_millis: buzz_millis(length_nanos),
+            };
+            if let Some(server) = &mut instance.server {
+                let told = server.vibrate(buzz);
+                let _ = instance.tell_the_server(told);
+            }
+        }
         Ok(())
+    }
+
+    pub fn stop_vibrating(
+        &mut self,
+        session: u64,
+        action: u64,
+        hand_path: u64,
+    ) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        if !instance.session(session)?.action_sets_attached {
+            return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        }
+        if instance.actions.kind_of(action)? != xr::ActionType::VIBRATION_OUTPUT {
+            return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
+        }
+        instance.side_from_path(hand_path)?;
+        Ok(())
+    }
+
+    pub fn bound_sources(&mut self, session: u64, action: u64) -> Result<Vec<u64>, xr::Result> {
+        let instance = self.only_instance()?;
+        if !instance.session(session)?.action_sets_attached {
+            return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        }
+        instance.actions.kind_of(action)?;
+        let mut texts = Vec::new();
+        for binding in &instance.session(session)?.bindings {
+            if binding.action == action {
+                texts.push(binding.path.clone());
+            }
+        }
+        let mut sources = Vec::new();
+        for text in texts {
+            sources.push(instance.paths.number_for(&text)?);
+        }
+        Ok(sources)
+    }
+
+    pub fn source_name(&mut self, session: u64, source: u64) -> Result<String, xr::Result> {
+        let instance = self.only_instance()?;
+        instance.session(session)?;
+        Ok(readable_name(instance.paths.text_of(source)?))
     }
 
     fn only_instance(&mut self) -> Result<&mut Instance, xr::Result> {
@@ -708,6 +909,25 @@ impl Runtime {
         self.next_handle += 1;
         handle
     }
+}
+
+fn hand_posing_for(bindings: &[Binding], action: u64, side: Option<Side>) -> Option<Side> {
+    for binding in bindings {
+        let is_this_pose = binding.action == action && binding.source == Source::Pose;
+        let is_wanted = side.is_none() || side == Some(binding.side);
+        if is_this_pose && is_wanted {
+            return Some(binding.side);
+        }
+    }
+    None
+}
+
+fn buzz_millis(length_nanos: i64) -> u16 {
+    if length_nanos <= 0 {
+        return UNTIMED_BUZZ_MILLIS;
+    }
+    let millis = length_nanos / NANOS_PER_MILLI;
+    millis.clamp(1, u16::MAX as i64) as u16
 }
 
 fn eye_space(sideways: f32) -> Space {
@@ -1119,9 +1339,9 @@ mod tests {
         let profile = "/interaction_profiles/khr/simple_controller";
         let profile = runtime.string_to_path(instance, profile).unwrap();
 
-        assert_eq!(runtime.suggest_bindings(instance, profile), Ok(()));
+        assert_eq!(runtime.suggest_bindings(instance, profile, &[]), Ok(()));
         assert_eq!(
-            runtime.suggest_bindings(instance, profile + 1),
+            runtime.suggest_bindings(instance, profile + 1, &[]),
             Err(xr::Result::ERROR_PATH_INVALID)
         );
     }
@@ -1135,16 +1355,16 @@ mod tests {
             let grab = runtime.create_action(set, "grab", FLOAT).unwrap();
 
             let space = runtime
-                .create_action_space(session, hand, NO_OFFSET)
+                .create_action_space(session, hand, 0, NO_OFFSET)
                 .unwrap();
 
             assert_eq!(runtime.destroy_space(space), Ok(()));
             assert_eq!(
-                runtime.create_action_space(session, grab, NO_OFFSET),
+                runtime.create_action_space(session, grab, 0, NO_OFFSET),
                 Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH)
             );
             assert_eq!(
-                runtime.create_action_space(session, NO_SUCH_HANDLE, NO_OFFSET),
+                runtime.create_action_space(session, NO_SUCH_HANDLE, 0, NO_OFFSET),
                 Err(xr::Result::ERROR_HANDLE_INVALID)
             );
         });
@@ -1188,11 +1408,11 @@ mod tests {
             let grab = runtime.create_action(set, "grab", FLOAT).unwrap();
 
             assert_eq!(
-                runtime.sync_actions(session),
+                runtime.sync_actions(session, START),
                 Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED)
             );
             assert_eq!(
-                runtime.check_action_state(session, grab, FLOAT),
+                runtime.action_value(session, grab, FLOAT, 0),
                 Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED)
             );
         });
@@ -1206,14 +1426,14 @@ mod tests {
             let grab = runtime.create_action(set, "grab", FLOAT).unwrap();
             runtime.attach_action_sets(session, &[set]).unwrap();
 
-            assert_eq!(runtime.sync_actions(session), Ok(()));
-            assert_eq!(runtime.check_action_state(session, grab, FLOAT), Ok(()));
+            assert!(runtime.sync_actions(session, START).is_ok());
+            assert!(runtime.action_value(session, grab, FLOAT, 0).is_ok());
             assert_eq!(
-                runtime.check_action_state(session, grab, POSE),
+                runtime.action_value(session, grab, POSE, 0),
                 Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH)
             );
             assert_eq!(
-                runtime.check_action_state(session, NO_SUCH_HANDLE, FLOAT),
+                runtime.action_value(session, NO_SUCH_HANDLE, FLOAT, 0),
                 Err(xr::Result::ERROR_HANDLE_INVALID)
             );
         });
@@ -1718,5 +1938,270 @@ mod tests {
                 Err(xr::Result::ERROR_LAYER_LIMIT_EXCEEDED)
             );
         });
+    }
+
+    const TOUCH: &str = "/interaction_profiles/oculus/touch_controller";
+    const BUZZ: xr::ActionType = xr::ActionType::VIBRATION_OUTPUT;
+    const RIGHT_HAND: Pose = Pose {
+        position: Position {
+            x: 0.2,
+            y: 1.3,
+            z: -0.4,
+        },
+        rotation: Pose::IDENTITY.rotation,
+    };
+
+    struct Game {
+        instance: u64,
+        session: u64,
+        set: u64,
+        grab: u64,
+        hand_pose: u64,
+        buzz: u64,
+        right: u64,
+        left: u64,
+    }
+
+    fn squeezing_right_hand() -> Tracking {
+        let mut tracking = Tracking::head_only(Some(Pose::IDENTITY));
+        tracking.right.pose = Some(RIGHT_HAND);
+        tracking.right.input.grip = 1.0;
+        tracking
+    }
+
+    fn with_a_squeezing_right_hand(test: fn(&mut Runtime)) {
+        let socket_path = unused_socket_path();
+        let mut server = IpcServer::listen(&socket_path).unwrap();
+        let running = std::thread::spawn(move || {
+            test(&mut Runtime::new(socket_path));
+        });
+        while !running.is_finished() {
+            server.answer_requests(&squeezing_right_hand());
+            sleep(Duration::from_millis(1));
+        }
+        running.join().unwrap();
+    }
+
+    fn game_with_touch_bindings(runtime: &mut Runtime) -> Game {
+        let (instance, session) = begin_session(runtime);
+        let set = runtime.create_action_set(instance, "gameplay").unwrap();
+        let grab = runtime.create_action(set, "grab", FLOAT).unwrap();
+        let hand_pose = runtime.create_action(set, "hand_pose", POSE).unwrap();
+        let buzz = runtime.create_action(set, "buzz", BUZZ).unwrap();
+        let mut path = |text: &str| runtime.string_to_path(instance, text).unwrap();
+        let suggested = [
+            (grab, path("/user/hand/left/input/squeeze/value")),
+            (grab, path("/user/hand/right/input/squeeze/value")),
+            (hand_pose, path("/user/hand/left/input/grip/pose")),
+            (hand_pose, path("/user/hand/right/input/grip/pose")),
+            (buzz, path("/user/hand/right/output/haptic")),
+            (grab, path("/user/hand/left/input/trackpad/x")),
+        ];
+        let profile = path(TOUCH);
+        let right = path("/user/hand/right");
+        let left = path("/user/hand/left");
+        runtime
+            .suggest_bindings(instance, profile, &suggested)
+            .unwrap();
+        Game {
+            instance,
+            session,
+            set,
+            grab,
+            hand_pose,
+            buzz,
+            right,
+            left,
+        }
+    }
+
+    fn attached_game(runtime: &mut Runtime) -> Game {
+        let game = game_with_touch_bindings(runtime);
+        runtime
+            .attach_action_sets(game.session, &[game.set])
+            .unwrap();
+        runtime.update_head(game.session).unwrap();
+        game
+    }
+
+    #[test]
+    fn a_squeeze_on_the_controller_reaches_the_action() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+
+            let synced = runtime.sync_actions(game.session, START);
+            let right = runtime.action_value(game.session, game.grab, FLOAT, game.right);
+            let left = runtime.action_value(game.session, game.grab, FLOAT, game.left);
+            let either = runtime.action_value(game.session, game.grab, FLOAT, 0);
+
+            assert_eq!(synced, Ok(Synced::Focused));
+            let right = right.unwrap();
+            assert_eq!(right.x, 1.0);
+            assert!(right.active && right.changed);
+            assert_eq!(right.last_change_nanos, START);
+            assert!(!left.unwrap().active);
+            assert_eq!(either.unwrap().x, 1.0);
+        });
+    }
+
+    #[test]
+    fn actions_read_nothing_until_they_are_synced() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+
+            let value = runtime.action_value(game.session, game.grab, FLOAT, game.right);
+
+            assert_eq!(value, Ok(Value::default()));
+        });
+    }
+
+    #[test]
+    fn a_session_that_is_not_focused_reads_nothing() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+            runtime.sync_actions(game.session, START).unwrap();
+            runtime.request_exit_session(game.session).unwrap();
+
+            let synced = runtime.sync_actions(game.session, START + 1);
+            let value = runtime.action_value(game.session, game.grab, FLOAT, game.right);
+
+            assert_eq!(synced, Ok(Synced::NotFocused));
+            assert_eq!(value, Ok(Value::default()));
+        });
+    }
+
+    #[test]
+    fn an_action_can_only_be_asked_about_a_hand() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+            let head = runtime.string_to_path(game.instance, "/user/head").unwrap();
+
+            assert_eq!(
+                runtime.action_value(game.session, game.grab, FLOAT, head),
+                Err(xr::Result::ERROR_PATH_UNSUPPORTED)
+            );
+        });
+    }
+
+    #[test]
+    fn a_hand_space_is_where_the_controller_is() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+            let session = game.session;
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            let right = runtime
+                .create_action_space(session, game.hand_pose, game.right, NO_OFFSET)
+                .unwrap();
+            let left = runtime
+                .create_action_space(session, game.hand_pose, game.left, NO_OFFSET)
+                .unwrap();
+
+            let right_located = runtime.locate_space(right, local).unwrap();
+
+            assert_close(right_located.unwrap(), from_common(RIGHT_HAND));
+            assert_eq!(runtime.locate_space(left, local), Ok(None));
+        });
+    }
+
+    #[test]
+    fn a_hand_space_cannot_be_located_before_its_sets_are_attached() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = game_with_touch_bindings(runtime);
+            let session = game.session;
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            let right = runtime
+                .create_action_space(session, game.hand_pose, game.right, NO_OFFSET)
+                .unwrap();
+            runtime.update_head(session).unwrap();
+
+            assert_eq!(runtime.locate_space(right, local), Ok(None));
+        });
+    }
+
+    #[test]
+    fn attaching_picks_the_touch_profile_and_says_so_once() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+            let touch = runtime.string_to_path(game.instance, TOUCH).unwrap();
+
+            let profile = runtime.current_profile(game.session, game.right);
+            let first = runtime.poll_profile_change(game.instance);
+            let second = runtime.poll_profile_change(game.instance);
+
+            assert_eq!(profile, Ok(touch));
+            assert_eq!(first, Ok(Some(game.session)));
+            assert_eq!(second, Ok(None));
+        });
+    }
+
+    #[test]
+    fn without_suggestions_there_is_no_profile() {
+        with_a_server(|runtime| {
+            let (instance, session) = begin_session(runtime);
+            let set = runtime.create_action_set(instance, "gameplay").unwrap();
+            let right = runtime
+                .string_to_path(instance, "/user/hand/right")
+                .unwrap();
+            runtime.attach_action_sets(session, &[set]).unwrap();
+
+            assert_eq!(runtime.current_profile(session, right), Ok(0));
+            assert_eq!(runtime.poll_profile_change(instance), Ok(None));
+        });
+    }
+
+    #[test]
+    fn bindings_can_only_be_suggested_for_actions_that_exist() {
+        let mut runtime = runtime_without_a_server();
+        let instance = runtime.create_instance(API_VERSION, &[]).unwrap();
+        let profile = runtime.string_to_path(instance, TOUCH).unwrap();
+        let path = "/user/hand/left/input/squeeze/value";
+        let path = runtime.string_to_path(instance, path).unwrap();
+
+        assert_eq!(
+            runtime.suggest_bindings(instance, profile, &[(NO_SUCH_HANDLE, path)]),
+            Err(xr::Result::ERROR_HANDLE_INVALID)
+        );
+    }
+
+    #[test]
+    fn the_sources_bound_to_an_action_can_be_listed_and_named() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+
+            let sources = runtime.bound_sources(game.session, game.grab).unwrap();
+            let mut names = Vec::new();
+            for source in &sources {
+                names.push(runtime.source_name(game.session, *source).unwrap());
+            }
+
+            assert_eq!(names, ["Left Hand squeeze", "Right Hand squeeze"]);
+        });
+    }
+
+    #[test]
+    fn only_a_vibration_action_can_buzz() {
+        with_a_squeezing_right_hand(|runtime| {
+            let game = attached_game(runtime);
+            let session = game.session;
+
+            assert_eq!(runtime.vibrate(session, game.buzz, 0, 1.0, -1), Ok(()));
+            assert_eq!(
+                runtime.vibrate(session, game.grab, 0, 1.0, -1),
+                Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH)
+            );
+        });
+    }
+
+    #[test]
+    fn a_buzz_lasts_at_least_a_millisecond_and_fits_the_message() {
+        assert_eq!(buzz_millis(-1), 20);
+        assert_eq!(buzz_millis(0), 20);
+        assert_eq!(buzz_millis(1), 1);
+        assert_eq!(buzz_millis(300_000_000), 300);
+        assert_eq!(buzz_millis(i64::MAX), u16::MAX);
     }
 }

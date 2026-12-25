@@ -3,11 +3,12 @@
 
 use crate::frames::{Begun, FRAME_PERIOD_NANOS};
 use crate::graphics::Graphics;
+use crate::input::Value;
 use crate::log::log;
 use crate::runtime::{
     API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
     MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION,
-    Runtime, SYSTEM_NAME, VULKAN_EXTENSION,
+    Runtime, SYSTEM_NAME, Synced, VULKAN_EXTENSION,
 };
 use crate::swapchains::{FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
@@ -197,6 +198,11 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrGetActionStateFloat" => get_action_state_float as *const (),
         "xrGetActionStateVector2f" => get_action_state_vector2f as *const (),
         "xrGetActionStatePose" => get_action_state_pose as *const (),
+        "xrGetCurrentInteractionProfile" => get_current_interaction_profile as *const (),
+        "xrEnumerateBoundSourcesForAction" => enumerate_bound_sources as *const (),
+        "xrGetInputSourceLocalizedName" => get_input_source_name as *const (),
+        "xrApplyHapticFeedback" => apply_haptic_feedback as *const (),
+        "xrStopHapticFeedback" => stop_haptic_feedback as *const (),
         _ => return None,
     };
     Some(address)
@@ -644,8 +650,9 @@ unsafe extern "system" fn create_action_space(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let action = create_info.action.into_raw();
+    let hand = create_info.subaction_path.into_raw();
     let offset = create_info.pose_in_action_space;
-    match runtime().create_action_space(session.into_raw(), action, offset) {
+    match runtime().create_action_space(session.into_raw(), action, hand, offset) {
         Ok(handle) => {
             *space = xr::Space::from_raw(handle);
             xr::Result::SUCCESS
@@ -753,8 +760,18 @@ unsafe extern "system" fn suggest_bindings(
     let Some(suggested_bindings) = (unsafe { suggested_bindings.as_ref() }) else {
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
+    let count = suggested_bindings.count_suggested_bindings as usize;
+    if suggested_bindings.suggested_bindings.is_null() || count == 0 {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let listed =
+        unsafe { std::slice::from_raw_parts(suggested_bindings.suggested_bindings, count) };
+    let mut suggested = Vec::new();
+    for binding in listed {
+        suggested.push((binding.action.into_raw(), binding.binding.into_raw()));
+    }
     let profile = suggested_bindings.interaction_profile.into_raw();
-    result_of(runtime().suggest_bindings(instance.into_raw(), profile))
+    result_of(runtime().suggest_bindings(instance.into_raw(), profile, &suggested))
 }
 
 unsafe extern "system" fn attach_action_sets(
@@ -783,19 +800,24 @@ unsafe extern "system" fn sync_actions(
     if sync_info.is_null() {
         return xr::Result::ERROR_VALIDATION_FAILURE;
     }
-    result_of(runtime().sync_actions(session.into_raw()))
+    match runtime().sync_actions(session.into_raw(), now_nanos()) {
+        Ok(Synced::Focused) => xr::Result::SUCCESS,
+        Ok(Synced::NotFocused) => xr::Result::SESSION_NOT_FOCUSED,
+        Err(error) => error,
+    }
 }
 
-unsafe fn check_state_request(
+unsafe fn action_value(
     session: xr::Session,
     get_info: *const xr::ActionStateGetInfo,
     kind: xr::ActionType,
-) -> Result<(), xr::Result> {
+) -> Result<Value, xr::Result> {
     let Some(get_info) = (unsafe { get_info.as_ref() }) else {
         return Err(xr::Result::ERROR_VALIDATION_FAILURE);
     };
     let action = get_info.action.into_raw();
-    runtime().check_action_state(session.into_raw(), action, kind)
+    let hand = get_info.subaction_path.into_raw();
+    runtime().action_value(session.into_raw(), action, kind, hand)
 }
 
 unsafe extern "system" fn get_action_state_boolean(
@@ -807,13 +829,14 @@ unsafe extern "system" fn get_action_state_boolean(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let kind = xr::ActionType::BOOLEAN_INPUT;
-    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
-        return error;
-    }
-    state.current_state = xr::FALSE;
-    state.changed_since_last_sync = xr::FALSE;
-    state.last_change_time = xr::Time::from_nanos(0);
-    state.is_active = xr::FALSE;
+    let value = match unsafe { action_value(session, get_info, kind) } {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    state.current_state = (value.x > 0.0).into();
+    state.changed_since_last_sync = value.changed.into();
+    state.last_change_time = xr::Time::from_nanos(value.last_change_nanos);
+    state.is_active = value.active.into();
     xr::Result::SUCCESS
 }
 
@@ -826,13 +849,14 @@ unsafe extern "system" fn get_action_state_float(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let kind = xr::ActionType::FLOAT_INPUT;
-    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
-        return error;
-    }
-    state.current_state = 0.0;
-    state.changed_since_last_sync = xr::FALSE;
-    state.last_change_time = xr::Time::from_nanos(0);
-    state.is_active = xr::FALSE;
+    let value = match unsafe { action_value(session, get_info, kind) } {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    state.current_state = value.x;
+    state.changed_since_last_sync = value.changed.into();
+    state.last_change_time = xr::Time::from_nanos(value.last_change_nanos);
+    state.is_active = value.active.into();
     xr::Result::SUCCESS
 }
 
@@ -845,13 +869,17 @@ unsafe extern "system" fn get_action_state_vector2f(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let kind = xr::ActionType::VECTOR2F_INPUT;
-    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
-        return error;
-    }
-    state.current_state = xr::Vector2f { x: 0.0, y: 0.0 };
-    state.changed_since_last_sync = xr::FALSE;
-    state.last_change_time = xr::Time::from_nanos(0);
-    state.is_active = xr::FALSE;
+    let value = match unsafe { action_value(session, get_info, kind) } {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    state.current_state = xr::Vector2f {
+        x: value.x,
+        y: value.y,
+    };
+    state.changed_since_last_sync = value.changed.into();
+    state.last_change_time = xr::Time::from_nanos(value.last_change_nanos);
+    state.is_active = value.active.into();
     xr::Result::SUCCESS
 }
 
@@ -864,10 +892,122 @@ unsafe extern "system" fn get_action_state_pose(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let kind = xr::ActionType::POSE_INPUT;
-    if let Err(error) = unsafe { check_state_request(session, get_info, kind) } {
-        return error;
+    let value = match unsafe { action_value(session, get_info, kind) } {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    state.is_active = value.active.into();
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn get_current_interaction_profile(
+    session: xr::Session,
+    top_level_user_path: xr::Path,
+    interaction_profile: *mut xr::InteractionProfileState,
+) -> xr::Result {
+    let Some(interaction_profile) = (unsafe { interaction_profile.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let hand = top_level_user_path.into_raw();
+    match runtime().current_profile(session.into_raw(), hand) {
+        Ok(profile) => {
+            interaction_profile.interaction_profile = xr::Path::from_raw(profile);
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
     }
-    state.is_active = xr::FALSE;
+}
+
+unsafe extern "system" fn enumerate_bound_sources(
+    session: xr::Session,
+    enumerate_info: *const xr::BoundSourcesForActionEnumerateInfo,
+    capacity: u32,
+    count_output: *mut u32,
+    sources: *mut xr::Path,
+) -> xr::Result {
+    let Some(enumerate_info) = (unsafe { enumerate_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let action = enumerate_info.action.into_raw();
+    let bound = match runtime().bound_sources(session.into_raw(), action) {
+        Ok(bound) => bound,
+        Err(error) => return error,
+    };
+    let mut paths = Vec::new();
+    for source in bound {
+        paths.push(xr::Path::from_raw(source));
+    }
+    unsafe { write_list(&paths, capacity, count_output, sources) }
+}
+
+unsafe extern "system" fn get_input_source_name(
+    session: xr::Session,
+    get_info: *const xr::InputSourceLocalizedNameGetInfo,
+    capacity: u32,
+    count_output: *mut u32,
+    buffer: *mut c_char,
+) -> xr::Result {
+    let Some(get_info) = (unsafe { get_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let source = get_info.source_path.into_raw();
+    match runtime().source_name(session.into_raw(), source) {
+        Ok(name) => unsafe { write_text(&name, capacity, count_output, buffer) },
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn apply_haptic_feedback(
+    session: xr::Session,
+    haptic_action_info: *const xr::HapticActionInfo,
+    haptic_feedback: *const xr::HapticBaseHeader,
+) -> xr::Result {
+    let Some(info) = (unsafe { haptic_action_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(header) = (unsafe { haptic_feedback.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    if header.ty != xr::StructureType::HAPTIC_VIBRATION {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let vibration = unsafe { &*haptic_feedback.cast::<xr::HapticVibration>() };
+    let action = info.action.into_raw();
+    let hand = info.subaction_path.into_raw();
+    let length_nanos = vibration.duration.as_nanos();
+    let strength = vibration.amplitude;
+    result_of(runtime().vibrate(session.into_raw(), action, hand, strength, length_nanos))
+}
+
+unsafe extern "system" fn stop_haptic_feedback(
+    session: xr::Session,
+    haptic_action_info: *const xr::HapticActionInfo,
+) -> xr::Result {
+    let Some(info) = (unsafe { haptic_action_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let action = info.action.into_raw();
+    let hand = info.subaction_path.into_raw();
+    result_of(runtime().stop_vibrating(session.into_raw(), action, hand))
+}
+
+unsafe fn poll_profile_change(
+    instance: xr::Instance,
+    event_data: *mut xr::EventDataBuffer,
+) -> xr::Result {
+    let polled = runtime().poll_profile_change(instance.into_raw());
+    let session = match polled {
+        Ok(Some(session)) => session,
+        Ok(None) => return xr::Result::EVENT_UNAVAILABLE,
+        Err(error) => return error,
+    };
+    let event = xr::EventDataInteractionProfileChanged {
+        ty: xr::StructureType::EVENT_DATA_INTERACTION_PROFILE_CHANGED,
+        next: std::ptr::null(),
+        session: xr::Session::from_raw(session),
+    };
+    let event_data = event_data.cast::<xr::EventDataInteractionProfileChanged>();
+    unsafe { event_data.write(event) };
     xr::Result::SUCCESS
 }
 
@@ -878,9 +1018,10 @@ unsafe extern "system" fn poll_event(
     if event_data.is_null() {
         return xr::Result::ERROR_VALIDATION_FAILURE;
     }
-    let change = match runtime().poll_event(instance.into_raw()) {
+    let polled = runtime().poll_event(instance.into_raw());
+    let change = match polled {
         Ok(Some(change)) => change,
-        Ok(None) => return xr::Result::EVENT_UNAVAILABLE,
+        Ok(None) => return unsafe { poll_profile_change(instance, event_data) },
         Err(error) => return error,
     };
     let event = xr::EventDataSessionStateChanged {
