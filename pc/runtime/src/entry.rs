@@ -1256,6 +1256,7 @@ unsafe fn projection_views(end_info: &xr::FrameEndInfo) -> Vec<LayerView> {
             let rect = eye_view.sub_image.image_rect;
             views.push(LayerView {
                 swapchain: eye_view.sub_image.swapchain.into_raw(),
+                layer: eye_view.sub_image.image_array_index,
                 x: rect.offset.x,
                 y: rect.offset.y,
                 width: rect.extent.width,

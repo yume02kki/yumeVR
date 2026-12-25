@@ -61,6 +61,7 @@ impl Games {
                 let source = SourceImages {
                     width: info.width,
                     height: info.height,
+                    layers: info.layers,
                     vulkan_format: info.vulkan_format,
                     memory_size: info.memory_size,
                     memory_type: info.memory_type,
@@ -102,6 +103,7 @@ impl Games {
                     handle: view.swapchain,
                 },
                 image: view.image,
+                layer: view.layer,
                 x: view.x,
                 y: view.y,
                 width: view.width,
@@ -180,6 +182,7 @@ mod tests {
         let view = FrameView {
             swapchain,
             image: 0,
+            layer: 0,
             x: 0,
             y: 0,
             width: 1832,

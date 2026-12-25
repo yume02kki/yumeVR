@@ -175,6 +175,7 @@ impl Instance {
             frame.views.push(FrameView {
                 swapchain: view.swapchain,
                 image,
+                layer: view.layer,
                 x: view.x as u32,
                 y: view.y as u32,
                 width: view.width as u32,
@@ -493,6 +494,7 @@ impl Runtime {
             handle: swapchain,
             width: known.width,
             height: known.height,
+            layers: known.layers,
             vulkan_format: known.format as u32,
             memory_size,
             memory_type,

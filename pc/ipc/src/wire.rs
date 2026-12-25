@@ -199,6 +199,7 @@ pub(crate) fn write_request(request: &Request) -> Option<[u8; REQUEST_SIZE]> {
             writer.put(&info.handle.to_le_bytes());
             writer.put(&info.width.to_le_bytes());
             writer.put(&info.height.to_le_bytes());
+            writer.put(&info.layers.to_le_bytes());
             writer.put(&info.vulkan_format.to_le_bytes());
             writer.put(&info.memory_size.to_le_bytes());
             writer.put(&info.memory_type.to_le_bytes());
@@ -215,7 +216,14 @@ pub(crate) fn write_request(request: &Request) -> Option<[u8; REQUEST_SIZE]> {
             writer.put_tracked_pose(frame.head);
             for view in &frame.views {
                 writer.put(&view.swapchain.to_le_bytes());
-                let numbers = [view.image, view.x, view.y, view.width, view.height];
+                let numbers = [
+                    view.image,
+                    view.layer,
+                    view.x,
+                    view.y,
+                    view.width,
+                    view.height,
+                ];
                 for number in numbers {
                     writer.put(&number.to_le_bytes());
                 }
@@ -254,6 +262,7 @@ pub(crate) fn read_request(bytes: &[u8; REQUEST_SIZE]) -> Option<Request> {
                 handle: reader.u64(),
                 width: reader.u32(),
                 height: reader.u32(),
+                layers: reader.u32(),
                 vulkan_format: reader.u32(),
                 memory_size: reader.u64(),
                 memory_type: reader.u32(),
@@ -274,6 +283,7 @@ pub(crate) fn read_request(bytes: &[u8; REQUEST_SIZE]) -> Option<Request> {
                 views.push(FrameView {
                     swapchain: reader.u64(),
                     image: reader.u32(),
+                    layer: reader.u32(),
                     x: reader.u32(),
                     y: reader.u32(),
                     width: reader.u32(),
@@ -340,6 +350,7 @@ mod tests {
         handle: 7,
         width: 1832,
         height: 1920,
+        layers: 2,
         vulkan_format: 43,
         memory_size: 14_069_760,
         memory_type: 3,
@@ -349,6 +360,7 @@ mod tests {
         FrameView {
             swapchain,
             image: 2,
+            layer: 1,
             x: 0,
             y: 0,
             width: 1832,

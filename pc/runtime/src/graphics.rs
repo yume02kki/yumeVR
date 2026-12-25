@@ -228,7 +228,7 @@ impl Graphics {
             .format(vk::Format::from_raw(request.format as i32))
             .extent(size)
             .mip_levels(1)
-            .array_layers(1)
+            .array_layers(request.array_size)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
@@ -300,7 +300,7 @@ impl Graphics {
             base_mip_level: 0,
             level_count: 1,
             base_array_layer: 0,
-            layer_count: 1,
+            layer_count: vk::REMAINING_ARRAY_LAYERS,
         };
         let mut changes = Vec::new();
         for image in images {

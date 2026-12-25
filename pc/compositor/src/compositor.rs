@@ -20,6 +20,14 @@ const WHOLE_IMAGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     base_array_layer: 0,
     layer_count: 1,
 };
+const MOST_LAYERS: u32 = 2;
+const EVERY_LAYER: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: vk::REMAINING_ARRAY_LAYERS,
+};
 const ONE_LAYER: vk::ImageSubresourceLayers = vk::ImageSubresourceLayers {
     aspect_mask: vk::ImageAspectFlags::COLOR,
     mip_level: 0,
@@ -51,6 +59,7 @@ pub struct SwapchainKey {
 pub struct SourceImages {
     pub width: u32,
     pub height: u32,
+    pub layers: u32,
     pub vulkan_format: u32,
     pub memory_size: u64,
     pub memory_type: u32,
@@ -71,6 +80,7 @@ pub struct SharedFrame {
 pub struct SourceView {
     pub swapchain: SwapchainKey,
     pub image: u32,
+    pub layer: u32,
     pub x: u32,
     pub y: u32,
     pub width: u32,
@@ -101,6 +111,7 @@ struct Imported {
     key: SwapchainKey,
     width: u32,
     height: u32,
+    layers: u32,
     images: Vec<vk::Image>,
     memories: Vec<vk::DeviceMemory>,
 }
@@ -113,6 +124,7 @@ enum Output {
 
 struct Blit {
     image: vk::Image,
+    layer: u32,
     from: Area,
     to: Area,
 }
@@ -182,7 +194,8 @@ impl Compositor {
         let known_format = source.vulkan_format == RGBA_SRGB || source.vulkan_format == BGRA_SRGB;
         let has_a_size = source.width > 0 && source.height > 0;
         let fits = source.width <= LARGEST_SIDE && source.height <= LARGEST_SIDE;
-        if !known_format || !has_a_size || !fits || source.files.is_empty() {
+        let has_layers = source.layers >= 1 && source.layers <= MOST_LAYERS;
+        if !known_format || !has_a_size || !fits || !has_layers || source.files.is_empty() {
             return Err(CompositorError::BadSwapchain);
         }
         self.remove_swapchain(key);
@@ -190,6 +203,7 @@ impl Compositor {
             key,
             width: source.width,
             height: source.height,
+            layers: source.layers,
             images: Vec::new(),
             memories: Vec::new(),
         };
@@ -296,8 +310,12 @@ impl Compositor {
         if !is_inside(from, swapchain.width, swapchain.height) {
             return Err(CompositorError::BadView);
         }
+        if view.layer >= swapchain.layers {
+            return Err(CompositorError::BadView);
+        }
         Ok(Blit {
             image: *image,
+            layer: view.layer,
             from,
             to,
         })
@@ -537,6 +555,7 @@ impl Compositor {
             let mut shared_info = vk::ExternalMemoryImageCreateInfo::default()
                 .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
             let image_info = image_info(source.width, source.height, source.vulkan_format, usage)
+                .array_layers(source.layers)
                 .push_next(&mut shared_info);
             let image = unsafe { self.device.create_image(&image_info, None) }?;
             imported.images.push(image);
@@ -638,12 +657,14 @@ fn source_change(
         .dst_queue_family_index(to_family)
         .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
         .image(image)
-        .subresource_range(WHOLE_IMAGE)
+        .subresource_range(EVERY_LAYER)
 }
 
 fn blit_region(blit: &Blit) -> vk::ImageBlit {
+    let mut from_layer = ONE_LAYER;
+    from_layer.base_array_layer = blit.layer;
     vk::ImageBlit {
-        src_subresource: ONE_LAYER,
+        src_subresource: from_layer,
         src_offsets: corners(blit.from),
         dst_subresource: ONE_LAYER,
         dst_offsets: corners(blit.to),

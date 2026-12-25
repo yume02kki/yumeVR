@@ -61,6 +61,7 @@ pub struct SwapchainInfo {
     pub handle: u64,
     pub width: u32,
     pub height: u32,
+    pub layers: u32,
     pub vulkan_format: u32,
     pub memory_size: u64,
     pub memory_type: u32,
@@ -70,6 +71,7 @@ pub struct SwapchainInfo {
 pub struct FrameView {
     pub swapchain: u64,
     pub image: u32,
+    pub layer: u32,
     pub x: u32,
     pub y: u32,
     pub width: u32,

@@ -3,6 +3,7 @@ use openxr_sys as xr;
 use std::collections::VecDeque;
 
 pub const IMAGE_COUNT: u32 = 3;
+pub const MOST_LAYERS_IN_AN_IMAGE: u32 = 2;
 pub const RGBA_SRGB: i64 = 43;
 pub const BGRA_SRGB: i64 = 50;
 pub const FORMATS: [i64; 2] = [RGBA_SRGB, BGRA_SRGB];
@@ -21,6 +22,7 @@ pub struct SwapchainRequest {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerView {
     pub swapchain: u64,
+    pub layer: u32,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -32,6 +34,7 @@ pub struct Swapchain {
     pub format: i64,
     pub width: u32,
     pub height: u32,
+    pub layers: u32,
     next_image: u32,
     acquired: VecDeque<u32>,
     waited: bool,
@@ -48,11 +51,10 @@ pub fn check_request(request: &SwapchainRequest) -> Result<(), xr::Result> {
     if request.width > MAX_SWAPCHAIN_WIDTH || request.height > MAX_SWAPCHAIN_HEIGHT {
         return Err(xr::Result::ERROR_SIZE_INSUFFICIENT);
     }
-    let one_plain_image = request.sample_count == 1
-        && request.face_count == 1
-        && request.array_size == 1
-        && request.mip_count == 1;
-    if !one_plain_image {
+    let plain_images =
+        request.sample_count == 1 && request.face_count == 1 && request.mip_count == 1;
+    let few_layers = request.array_size >= 1 && request.array_size <= MOST_LAYERS_IN_AN_IMAGE;
+    if !plain_images || !few_layers {
         return Err(xr::Result::ERROR_FEATURE_UNSUPPORTED);
     }
     Ok(())
@@ -65,6 +67,7 @@ impl Swapchain {
             format: request.format,
             width: request.width,
             height: request.height,
+            layers: request.array_size,
             next_image: 0,
             acquired: VecDeque::new(),
             waited: false,
@@ -121,6 +124,9 @@ impl Swapchain {
         if !starts_inside || !has_a_size || !ends_inside {
             return Err(xr::Result::ERROR_SWAPCHAIN_RECT_INVALID);
         }
+        if view.layer >= self.layers {
+            return Err(xr::Result::ERROR_VALIDATION_FAILURE);
+        }
         Ok(())
     }
 }
@@ -142,6 +148,7 @@ pub mod test_requests {
     pub fn whole_image_of(swapchain: u64) -> LayerView {
         LayerView {
             swapchain,
+            layer: 0,
             x: 0,
             y: 0,
             width: 1832,
@@ -207,12 +214,12 @@ mod tests {
     fn layers_samples_and_small_copies_are_not_built() {
         let mut multisampled = EYE_SIZED;
         multisampled.sample_count = 4;
-        let mut two_layers = EYE_SIZED;
-        two_layers.array_size = 2;
+        let mut many_layers = EYE_SIZED;
+        many_layers.array_size = 3;
         let mut with_small_copies = EYE_SIZED;
         with_small_copies.mip_count = 3;
 
-        for request in [multisampled, two_layers, with_small_copies] {
+        for request in [multisampled, many_layers, with_small_copies] {
             assert_eq!(
                 check_request(&request),
                 Err(xr::Result::ERROR_FEATURE_UNSUPPORTED)

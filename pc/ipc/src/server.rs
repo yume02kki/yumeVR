@@ -330,6 +330,7 @@ mod tests {
         handle: 7,
         width: 1832,
         height: 1920,
+        layers: 1,
         vulkan_format: 43,
         memory_size: 14_069_760,
         memory_type: 3,
@@ -441,6 +442,7 @@ mod tests {
             views: vec![FrameView {
                 swapchain: 7,
                 image: 1,
+                layer: 0,
                 x: 0,
                 y: 0,
                 width: 1832,
