@@ -11,6 +11,7 @@ pub struct Games {
     compositor: Option<Compositor>,
     merges_for_the_encoder: bool,
     newest: Option<NewestFrame>,
+    newest_is_new: bool,
 }
 
 struct NewestFrame {
@@ -33,6 +34,7 @@ impl Games {
             compositor,
             merges_for_the_encoder: false,
             newest: None,
+            newest_is_new: false,
         }
     }
 
@@ -41,6 +43,7 @@ impl Games {
             compositor: Some(compositor),
             merges_for_the_encoder: true,
             newest: None,
+            newest_is_new: false,
         }
     }
 
@@ -51,6 +54,10 @@ impl Games {
 
     pub fn is_showing_a_game(&self) -> bool {
         self.compositor.is_some() && self.newest.is_some()
+    }
+
+    pub fn has_a_new_frame(&self) -> bool {
+        self.newest.is_some() && self.newest_is_new
     }
 
     pub fn handle(&mut self, event: GameEvent) {
@@ -82,6 +89,7 @@ impl Games {
                     self.stop_showing(game);
                 } else {
                     self.newest = Some(NewestFrame { game, frame });
+                    self.newest_is_new = true;
                 }
             }
             GameEvent::Vibration { .. } => {}
@@ -136,6 +144,7 @@ impl Games {
     }
 
     pub fn picture(&mut self, overlay: &[Vec<OverlayQuad>]) -> Option<GamePicture> {
+        self.newest_is_new = false;
         if self.newest.is_none() && overlay.is_empty() {
             return None;
         }
@@ -250,6 +259,18 @@ mod tests {
         games.handle(frame_from(2, 7));
 
         assert_eq!(newest_game(&games), Some(2));
+    }
+
+    #[test]
+    fn a_frame_is_new_until_a_picture_is_made_of_it() {
+        let mut games = Games::new(None);
+        assert!(!games.has_a_new_frame());
+
+        games.handle(frame_from(1, 10));
+        assert!(games.has_a_new_frame());
+
+        games.picture(&[]);
+        assert!(!games.has_a_new_frame());
     }
 
     #[test]

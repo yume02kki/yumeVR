@@ -363,9 +363,10 @@ fn whats_running(shown: &Shown, report: &Report) -> String {
         true => "Video on the graphics card",
         false => "Video on the processor",
     };
-    let sound = match report.sound_works {
-        true => "Sound on",
-        false => "No sound",
+    let sound = match (report.sound_works, report.pc_sound_goes_to_the_hmd) {
+        (false, _) => "No sound",
+        (true, true) => "Sound in the HMD",
+        (true, false) => "Sound on the PC",
     };
     let mic = match shown.mic_is_heard {
         true => "Mic on",
@@ -393,7 +394,10 @@ fn on_or_off(on: bool) -> String {
 }
 
 pub fn menu(ui: &Ui, shown: &Shown) -> Wish {
-    let sound = matches!(&shown.report, Some(report) if report.sound_works);
+    let sound_to_the_hmd = match &shown.report {
+        Some(report) => report.sound_works && report.pc_sound_goes_to_the_hmd,
+        None => false,
+    };
     let video = match &shown.report {
         Some(report) if report.encodes_on_the_card => "Graphics card",
         _ => "Processor",
@@ -422,9 +426,9 @@ pub fn menu(ui: &Ui, shown: &Shown) -> Wish {
             wish: Some(Wish::Show(Screen::Plugins)),
         },
         MenuRow {
-            words: "Sound and mic",
-            hint: on_or_off(sound),
-            wish: None,
+            words: "PC sound in the HMD",
+            hint: on_or_off(sound_to_the_hmd),
+            wish: Some(Wish::Tell(Command::SendPcSoundToTheHmd(!sound_to_the_hmd))),
         },
         MenuRow {
             words: "Video",

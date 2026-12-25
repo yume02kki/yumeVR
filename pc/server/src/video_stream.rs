@@ -7,6 +7,10 @@ use yume_video::{CardEncoder, EncodedFrame, Encoder, EncoderSettings, Picture, V
 pub const FRAMES_PER_SECOND: u64 = 90;
 
 const NANOS_BETWEEN_FRAMES: u64 = 1_000_000_000 / FRAMES_PER_SECOND;
+/// A game's frame goes out as soon as it comes, but not sooner than this after the one before.
+const SHORTEST_NANOS_BETWEEN_GAME_FRAMES: u64 = NANOS_BETWEEN_FRAMES / 2;
+/// A game that takes longer than this for a frame is shown again as it was, so the menu keeps moving.
+const LONGEST_NANOS_WITHOUT_A_FRAME: u64 = 3 * NANOS_BETWEEN_FRAMES;
 
 const SETTINGS: EncoderSettings = EncoderSettings {
     bits_per_second: 5_000_000,
@@ -41,6 +45,7 @@ pub struct VideoStream {
     card_encoder: Option<CardEncoder>,
     last_source: Source,
     next_frame_due: PcTime,
+    newest_frame_made: Option<PcTime>,
     status: VideoStatus,
 }
 
@@ -51,6 +56,7 @@ impl VideoStream {
             card_encoder: None,
             last_source: Source::Pictures,
             next_frame_due: PcTime::from_nanos(0),
+            newest_frame_made: None,
             status: VideoStatus {
                 frames_sent: 0,
                 draw_nanos: 0,
@@ -81,6 +87,21 @@ impl VideoStream {
 
     pub fn is_time_for_a_frame(&self, now: PcTime) -> bool {
         now >= self.next_frame_due
+    }
+
+    pub fn has_room_for_a_game_frame(&self, now: PcTime) -> bool {
+        self.nanos_since_the_newest_frame(now) >= SHORTEST_NANOS_BETWEEN_GAME_FRAMES
+    }
+
+    pub fn has_waited_long_for_the_game(&self, now: PcTime) -> bool {
+        self.nanos_since_the_newest_frame(now) >= LONGEST_NANOS_WITHOUT_A_FRAME
+    }
+
+    fn nanos_since_the_newest_frame(&self, now: PcTime) -> u64 {
+        match self.newest_frame_made {
+            Some(made) => now.as_nanos().saturating_sub(made.as_nanos()),
+            None => u64::MAX,
+        }
     }
 
     pub fn next_frame(&mut self, head: Pose, now: PcTime) -> Result<VideoFrame, VideoError> {
@@ -136,6 +157,7 @@ impl VideoStream {
         self.status.draw_nanos = draw_nanos;
         self.status.encode_nanos = nanos_between(encode_started, Instant::now());
         self.plan_the_frame_after(now);
+        self.newest_frame_made = Some(now);
         VideoFrame {
             head_pose: head,
             h264: encoded.h264,
@@ -197,6 +219,25 @@ mod tests {
 
         assert!(!stream.is_time_for_a_frame(at(much_later + 1)));
         assert!(stream.is_time_for_a_frame(at(much_later + NANOS_BETWEEN_FRAMES)));
+    }
+
+    #[test]
+    fn a_game_frame_can_go_out_half_a_frame_after_the_one_before() {
+        let mut stream = VideoStream::new().unwrap();
+        assert!(stream.has_room_for_a_game_frame(at(0)));
+        stream.next_frame(Pose::IDENTITY, at(0)).unwrap();
+
+        assert!(!stream.has_room_for_a_game_frame(at(NANOS_BETWEEN_FRAMES / 2 - 1)));
+        assert!(stream.has_room_for_a_game_frame(at(NANOS_BETWEEN_FRAMES / 2)));
+    }
+
+    #[test]
+    fn a_slow_game_is_waited_for_three_frames_long() {
+        let mut stream = VideoStream::new().unwrap();
+        stream.next_frame(Pose::IDENTITY, at(0)).unwrap();
+
+        assert!(!stream.has_waited_long_for_the_game(at(3 * NANOS_BETWEEN_FRAMES - 1)));
+        assert!(stream.has_waited_long_for_the_game(at(3 * NANOS_BETWEEN_FRAMES)));
     }
 
     #[test]

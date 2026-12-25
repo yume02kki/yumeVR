@@ -56,6 +56,7 @@ pub struct Server {
     sound: SoundStreams,
     sound_devices: Option<SoundDevices>,
     pc_sound_goes_to_the_hmd: bool,
+    pc_sound_is_wanted_in_the_hmd: bool,
     hmd_was_connected: bool,
     newest_pose: Option<PoseMessage>,
     newest_pose_counter: Option<u32>,
@@ -84,6 +85,7 @@ impl Server {
             sound: SoundStreams::new().map_err(ServerError::Audio)?,
             sound_devices: None,
             pc_sound_goes_to_the_hmd: false,
+            pc_sound_is_wanted_in_the_hmd: true,
             hmd_was_connected: false,
             newest_pose: None,
             newest_pose_counter: None,
@@ -139,6 +141,10 @@ impl Server {
         self.trackers = trackers;
     }
 
+    pub fn send_pc_sound_to_the_hmd(&mut self, wanted: bool) {
+        self.pc_sound_is_wanted_in_the_hmd = wanted;
+    }
+
     pub fn use_sound_devices(&mut self, sound_devices: SoundDevices) {
         self.sound_devices = Some(sound_devices);
     }
@@ -163,7 +169,7 @@ impl Server {
                 other => self.games.handle(other),
             }
         }
-        Ok(())
+        self.send_video_if_due(now)
     }
 
     pub fn use_plugins(&mut self, plugins: Plugins) {
@@ -391,8 +397,10 @@ impl Server {
         if let Some(sound_devices) = &mut self.sound_devices {
             recorded = sound_devices.recorded_pieces();
         }
-        for piece in recorded {
-            self.send_game_sound(&piece, now)?;
+        if self.pc_sound_goes_to_the_hmd {
+            for piece in recorded {
+                self.send_game_sound(&piece, now)?;
+            }
         }
         for piece in self.sound.mic_pieces_due(now.as_nanos()) {
             if let Some(sound_devices) = &mut self.sound_devices {
@@ -403,17 +411,18 @@ impl Server {
     }
 
     fn point_pc_sound_at_the_hmd(&mut self, connected: bool) {
-        if connected == self.pc_sound_goes_to_the_hmd {
-            return;
-        }
-        self.pc_sound_goes_to_the_hmd = connected;
         if !connected {
             self.sound.forget_the_hmd();
         }
+        let to_the_hmd = connected && self.pc_sound_is_wanted_in_the_hmd;
+        if to_the_hmd == self.pc_sound_goes_to_the_hmd {
+            return;
+        }
+        self.pc_sound_goes_to_the_hmd = to_the_hmd;
         let Some(sound_devices) = &mut self.sound_devices else {
             return;
         };
-        match connected {
+        match to_the_hmd {
             true => sound_devices.send_pc_sound_to_the_hmd(),
             false => sound_devices.give_back_the_speakers(),
         }
@@ -537,7 +546,7 @@ impl Server {
             self.video.request_keyframe();
         }
         self.hmd_was_connected = hmd_connected;
-        if !hmd_connected || !self.video.is_time_for_a_frame(now) {
+        if !hmd_connected || !self.is_time_for_video(now) {
             return Ok(());
         }
         let head = self.newest_head().unwrap_or(Pose::IDENTITY);
@@ -549,6 +558,17 @@ impl Server {
         self.video
             .note_frame_sent(nanos_between(send_started, Instant::now()));
         Ok(())
+    }
+
+    /// A game's frame is sent when it comes. Waiting for our own clock would add up to a frame of delay.
+    fn is_time_for_video(&self, now: PcTime) -> bool {
+        if !self.games.is_showing_a_game() {
+            return self.video.is_time_for_a_frame(now);
+        }
+        match self.games.has_a_new_frame() {
+            true => self.video.has_room_for_a_game_frame(now),
+            false => self.video.has_waited_long_for_the_game(now),
+        }
     }
 
     fn next_frame(&mut self, head: Pose, now: PcTime) -> Result<VideoFrame, VideoError> {
@@ -902,6 +922,20 @@ mod tests {
 
         assert_eq!(game_sound_received_by(&mut hmd), 2);
         assert_eq!(server.status(at(0)).sound.game_pieces_sent, 2);
+    }
+
+    #[test]
+    fn pc_sound_stays_on_the_pc_when_it_is_not_wanted_in_the_hmd() {
+        let (mut server, mut hmd) = server_and_hmd();
+        server.send_pc_sound_to_the_hmd(false);
+        hmd.send(&pose_with_head_at_x(0.0), 0).unwrap();
+
+        server.step(at(0)).unwrap();
+        assert!(!server.pc_sound_goes_to_the_hmd);
+
+        server.send_pc_sound_to_the_hmd(true);
+        server.step(at(1_000_000)).unwrap();
+        assert!(server.pc_sound_goes_to_the_hmd);
     }
 
     #[test]

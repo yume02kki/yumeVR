@@ -25,6 +25,9 @@ The server makes three sound devices with `pactl`, so it needs PipeWire or Pulse
 
 - When an HMD connects, `yumeVR` becomes the PC's speaker. When it leaves, the speaker from
   before comes back.
+- "PC sound in the HMD" in the window's menu switches that off: the PC keeps its own speaker and
+  no sound is sent. The choice is remembered in `~/.config/yumevr/sound_stays_on_the_pc`, a file
+  that is there while it is off. The microphone is not changed by it.
 - While no HMD is connected, or while it is muted, the microphone gives silence.
 - The devices are removed when the server stops, also when it crashes. A small `sh` script waits
   for that.

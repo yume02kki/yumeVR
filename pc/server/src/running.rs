@@ -27,6 +27,7 @@ pub struct Setup {
 
 const PAIRED_HMDS_FILE: &str = "paired_hmds";
 const ONLY_PAIRED_HMDS_FILE: &str = "only_paired_hmds";
+const SOUND_STAYS_ON_THE_PC_FILE: &str = "sound_stays_on_the_pc";
 const PLUGINS_FOLDER: &str = "plugins";
 const PLUGINS_OFF_FILE: &str = "plugins_off";
 const LIGHTHOUSE_PROGRAM: &str = "yume-lighthouse";
@@ -46,6 +47,7 @@ pub struct Report {
     pub games: usize,
     pub showing_a_game: bool,
     pub sound_works: bool,
+    pub pc_sound_goes_to_the_hmd: bool,
     pub encodes_on_the_card: bool,
 }
 
@@ -54,6 +56,7 @@ pub struct RunningServer {
     ipc: IpcServer,
     started: Instant,
     sound_works: bool,
+    pc_sound_goes_to_the_hmd: bool,
     encodes_on_the_card: bool,
 }
 
@@ -84,6 +87,8 @@ impl RunningServer {
         server.use_plugins(plugins);
         let encodes_on_the_card = show_games(&mut server, setup.software);
         let sound_works = use_sound_devices(&mut server);
+        let pc_sound_goes_to_the_hmd = !config_file(SOUND_STAYS_ON_THE_PC_FILE).exists();
+        server.send_pc_sound_to_the_hmd(pc_sound_goes_to_the_hmd);
         let socket_path = default_socket_path();
         let ipc = IpcServer::listen(&socket_path).map_err(|error| {
             format!(
@@ -98,6 +103,7 @@ impl RunningServer {
             ipc,
             started: Instant::now(),
             sound_works,
+            pc_sound_goes_to_the_hmd,
             encodes_on_the_card,
         })
     }
@@ -142,6 +148,19 @@ impl RunningServer {
         }
     }
 
+    pub fn send_pc_sound_to_the_hmd(&mut self, wanted: bool) {
+        self.server.send_pc_sound_to_the_hmd(wanted);
+        self.pc_sound_goes_to_the_hmd = wanted;
+        let marker = config_file(SOUND_STAYS_ON_THE_PC_FILE);
+        let saved = match wanted {
+            true => fs::remove_file(&marker).or(Ok(())),
+            false => write_keys(&marker, &[]),
+        };
+        if let Err(error) = saved {
+            println!("could not save that setting: {error}");
+        }
+    }
+
     pub fn forget_every_hmd(&mut self) {
         self.server.forget_every_hmd();
     }
@@ -177,6 +196,7 @@ impl RunningServer {
             games: self.ipc.client_count(),
             showing_a_game: self.server.is_showing_a_game(),
             sound_works: self.sound_works,
+            pc_sound_goes_to_the_hmd: self.pc_sound_goes_to_the_hmd,
             encodes_on_the_card: self.encodes_on_the_card,
         }
     }
@@ -189,7 +209,6 @@ impl RunningServer {
 fn use_sound_devices(server: &mut Server) -> bool {
     match SoundDevices::open() {
         Ok(sound_devices) => {
-            println!("the PC's sound goes to the HMD while one is connected");
             println!("the HMD's mic is the microphone called yumeVR-microphone");
             server.use_sound_devices(sound_devices);
             true
