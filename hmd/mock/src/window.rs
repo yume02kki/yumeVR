@@ -42,10 +42,21 @@ impl PictureWindow {
         };
         self.aim_to_the_left += steps(Key::Left, Key::Right);
         self.aim_up += steps(Key::Up, Key::Down);
+        let pushed = |more: Key, less: Key| {
+            let more = self.window.is_key_down(more) as i32;
+            let less = self.window.is_key_down(less) as i32;
+            (more - less) as f32
+        };
         Keys {
             menu: self.window.is_key_down(Key::M),
             trigger: self.window.is_key_down(Key::Space),
-            stick_click: self.window.is_key_down(Key::S),
+            stick_click: self.window.is_key_down(Key::C),
+            grip: self.window.is_key_down(Key::G),
+            primary: self.window.is_key_down(Key::J),
+            secondary: self.window.is_key_down(Key::K),
+            walk_sideways: pushed(Key::D, Key::A),
+            walk_forward: pushed(Key::W, Key::S),
+            turn: pushed(Key::E, Key::Q),
             aim_to_the_left: self.aim_to_the_left,
             aim_up: self.aim_up,
         }

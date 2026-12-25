@@ -2,6 +2,7 @@
 
 mod game_layers;
 mod games;
+mod order;
 mod running;
 mod server;
 mod sound;

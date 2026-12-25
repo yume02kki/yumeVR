@@ -1,3 +1,4 @@
+use crate::order::comes_after;
 use yume_audio::{AudioError, Channels, PieceClock, Playback, SoundEncoder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,9 +40,7 @@ impl SoundStreams {
     }
 
     pub fn add_mic_sound(&mut self, opus: Vec<u8>, counter: u32) {
-        if let Some(newest) = self.newest_mic_counter
-            && counter <= newest
-        {
+        if !comes_after(counter, self.newest_mic_counter) {
             return;
         }
         self.newest_mic_counter = Some(counter);

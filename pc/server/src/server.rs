@@ -1,4 +1,5 @@
 use crate::games::{Games, Merged};
+use crate::order::comes_after;
 use crate::sound::SoundStreams;
 use crate::sound_devices::SoundDevices;
 use crate::status::Status;
@@ -513,9 +514,7 @@ impl Server {
         let Message::Pose(pose) = received.message else {
             return;
         };
-        if let Some(newest_counter) = self.newest_pose_counter
-            && received.counter <= newest_counter
-        {
+        if !comes_after(received.counter, self.newest_pose_counter) {
             return;
         }
         self.newest_pose = Some(pose);
@@ -524,9 +523,7 @@ impl Server {
     }
 
     fn keep_device_status(&mut self, device_status: DeviceStatus, counter: u32) {
-        if let Some(newest_counter) = self.device_status_counter
-            && counter <= newest_counter
-        {
+        if !comes_after(counter, self.device_status_counter) {
             return;
         }
         self.device_status = Some(device_status);
@@ -690,6 +687,17 @@ mod tests {
         server.step(at(0)).unwrap();
 
         assert_eq!(head_x(&server, at(0)), Some(0.2));
+    }
+
+    #[test]
+    fn an_hmd_that_restarts_and_counts_from_one_again_is_followed() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+
+        send(&mut hmd, &pose_with_head_at_x(0.2), 80_000);
+        send(&mut hmd, &pose_with_head_at_x(0.7), 1);
+        server.step(at(0)).unwrap();
+
+        assert_eq!(head_x(&server, at(0)), Some(0.7));
     }
 
     #[test]

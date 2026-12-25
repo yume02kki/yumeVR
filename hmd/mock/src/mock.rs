@@ -41,6 +41,12 @@ pub struct Keys {
     pub menu: bool,
     pub trigger: bool,
     pub stick_click: bool,
+    pub grip: bool,
+    pub primary: bool,
+    pub secondary: bool,
+    pub walk_sideways: f32,
+    pub walk_forward: f32,
+    pub turn: f32,
     pub aim_to_the_left: f32,
     pub aim_up: f32,
 }
@@ -294,9 +300,19 @@ impl Mock {
         };
         let mut left_input = ControllerState::RELEASED;
         left_input.menu_button = self.keys.menu;
+        left_input.stick_x = self.keys.walk_sideways;
+        left_input.stick_y = self.keys.walk_forward;
         let mut right_input = ControllerState::RELEASED;
-        right_input.grip = right_grip_at(self.poses_sent);
         right_input.stick_click = self.keys.stick_click;
+        right_input.stick_x = self.keys.turn;
+        right_input.primary_button = self.keys.primary;
+        right_input.secondary_button = self.keys.secondary;
+        if !self.stands_still {
+            right_input.grip = right_grip_at(self.poses_sent);
+        }
+        if self.keys.grip {
+            right_input.grip = 1.0;
+        }
         if self.keys.trigger {
             right_input.trigger = 1.0;
         }
@@ -745,6 +761,12 @@ mod tests {
             menu: true,
             trigger: true,
             stick_click: true,
+            grip: true,
+            primary: true,
+            secondary: true,
+            walk_sideways: -1.0,
+            walk_forward: 1.0,
+            turn: 1.0,
             aim_to_the_left: 0.5,
             aim_up: 0.0,
         });
@@ -758,8 +780,29 @@ mod tests {
         assert!(pose.left_input.menu_button);
         assert_eq!(pose.right_input.trigger, 1.0);
         assert!(pose.right_input.stick_click);
+        assert_eq!(pose.right_input.grip, 1.0);
+        assert!(pose.right_input.primary_button && pose.right_input.secondary_button);
+        assert_eq!(
+            (pose.left_input.stick_x, pose.left_input.stick_y),
+            (-1.0, 1.0)
+        );
+        assert_eq!(pose.right_input.stick_x, 1.0);
         let turned = pose.right_controller.unwrap().rotation.turn_to_the_left();
         assert!((turned - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_mock_that_stands_still_squeezes_nothing_by_itself() {
+        let (mut mock, mut pc) = mock_and_pc();
+        mock.stand_still(true);
+
+        mock.step(at(0)).unwrap();
+
+        let received = pc.poll(0).unwrap().unwrap();
+        let Message::Pose(pose) = received.message else {
+            panic!("expected a pose");
+        };
+        assert_eq!(pose.right_input.grip, 0.0);
     }
 
     #[test]
