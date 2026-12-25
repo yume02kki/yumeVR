@@ -2,6 +2,7 @@
 
 mod actions;
 mod entry;
+mod frames;
 mod log;
 mod paths;
 mod runtime;

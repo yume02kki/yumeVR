@@ -1,7 +1,9 @@
 use crate::actions::Actions;
+use crate::frames::{Begun, FrameTiming, Frames};
 use crate::log::log;
 use crate::paths::Paths;
 use openxr_sys as xr;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use yume_ipc::{DEFAULT_ANSWER_WAIT, IpcClient};
 
@@ -34,12 +36,29 @@ struct Instance {
     session: Option<Session>,
     paths: Paths,
     actions: Actions,
+    events: VecDeque<StateChange>,
 }
 
 struct Session {
     handle: u64,
     spaces: Vec<u64>,
     action_sets_attached: bool,
+    state: xr::SessionState,
+    running: bool,
+    frames: Frames,
+    frames_ended: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StateChange {
+    pub session: u64,
+    pub state: xr::SessionState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NextFrame {
+    pub timing: FrameTiming,
+    pub should_render: bool,
 }
 
 impl Instance {
@@ -47,6 +66,27 @@ impl Instance {
         match &mut self.session {
             Some(existing) if existing.handle == session => Ok(existing),
             _ => Err(xr::Result::ERROR_HANDLE_INVALID),
+        }
+    }
+
+    fn running_session(&mut self, session: u64) -> Result<&mut Session, xr::Result> {
+        let session = self.session(session)?;
+        if !session.running {
+            return Err(xr::Result::ERROR_SESSION_NOT_RUNNING);
+        }
+        Ok(session)
+    }
+
+    fn move_session_through(&mut self, states: &[xr::SessionState]) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        for state in states {
+            session.state = *state;
+            self.events.push_back(StateChange {
+                session: session.handle,
+                state: *state,
+            });
         }
     }
 }
@@ -86,6 +126,7 @@ impl Runtime {
             session: None,
             paths: Paths::default(),
             actions: Actions::default(),
+            events: VecDeque::new(),
         });
         log("instance created");
         Ok(handle)
@@ -178,7 +219,12 @@ impl Runtime {
             handle,
             spaces: Vec::new(),
             action_sets_attached: false,
+            state: xr::SessionState::UNKNOWN,
+            running: false,
+            frames: Frames::default(),
+            frames_ended: 0,
         });
+        existing.move_session_through(&[xr::SessionState::IDLE, xr::SessionState::READY]);
         Ok(handle)
     }
 
@@ -186,7 +232,97 @@ impl Runtime {
         let instance = self.only_instance()?;
         instance.session(session)?;
         instance.session = None;
+        instance.events.retain(|event| event.session != session);
         log("session closed");
+        Ok(())
+    }
+
+    pub fn poll_event(&mut self, instance: u64) -> Result<Option<StateChange>, xr::Result> {
+        Ok(self.checked_instance(instance)?.events.pop_front())
+    }
+
+    pub fn begin_session(
+        &mut self,
+        session: u64,
+        view_configuration: xr::ViewConfigurationType,
+    ) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        let existing = instance.session(session)?;
+        if view_configuration != xr::ViewConfigurationType::PRIMARY_STEREO {
+            return Err(xr::Result::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
+        }
+        if existing.running {
+            return Err(xr::Result::ERROR_SESSION_RUNNING);
+        }
+        if existing.state != xr::SessionState::READY {
+            return Err(xr::Result::ERROR_SESSION_NOT_READY);
+        }
+        existing.running = true;
+        instance.move_session_through(&[
+            xr::SessionState::SYNCHRONIZED,
+            xr::SessionState::VISIBLE,
+            xr::SessionState::FOCUSED,
+        ]);
+        log("session begun");
+        Ok(())
+    }
+
+    pub fn request_exit_session(&mut self, session: u64) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        let existing = instance.running_session(session)?;
+        if existing.state != xr::SessionState::FOCUSED {
+            return Ok(());
+        }
+        instance.move_session_through(&[
+            xr::SessionState::VISIBLE,
+            xr::SessionState::SYNCHRONIZED,
+            xr::SessionState::STOPPING,
+        ]);
+        Ok(())
+    }
+
+    pub fn end_session(&mut self, session: u64) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        let existing = instance.running_session(session)?;
+        if existing.state != xr::SessionState::STOPPING {
+            return Err(xr::Result::ERROR_SESSION_NOT_STOPPING);
+        }
+        existing.running = false;
+        existing.frames = Frames::default();
+        log(&format!(
+            "session ended after {} frames",
+            existing.frames_ended
+        ));
+        instance.move_session_through(&[xr::SessionState::IDLE, xr::SessionState::EXITING]);
+        Ok(())
+    }
+
+    pub fn wait_frame(&mut self, session: u64, now_nanos: i64) -> Result<NextFrame, xr::Result> {
+        let session = self.only_instance()?.running_session(session)?;
+        let visible = session.state == xr::SessionState::VISIBLE;
+        let focused = session.state == xr::SessionState::FOCUSED;
+        Ok(NextFrame {
+            timing: session.frames.wait(now_nanos),
+            should_render: visible || focused,
+        })
+    }
+
+    pub fn begin_frame(&mut self, session: u64) -> Result<Begun, xr::Result> {
+        let session = self.only_instance()?.running_session(session)?;
+        session.frames.begin()
+    }
+
+    pub fn end_frame(
+        &mut self,
+        session: u64,
+        blend_mode: xr::EnvironmentBlendMode,
+    ) -> Result<(), xr::Result> {
+        let session = self.only_instance()?.running_session(session)?;
+        if blend_mode != xr::EnvironmentBlendMode::OPAQUE {
+            return Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED);
+        }
+        session.frames.end()?;
+        session.frames_ended += 1;
         Ok(())
     }
 
@@ -829,6 +965,236 @@ mod tests {
                 runtime.check_action_state(session, NO_SUCH_HANDLE, FLOAT),
                 Err(xr::Result::ERROR_HANDLE_INVALID)
             );
+        });
+    }
+
+    const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
+    const OPAQUE: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
+    const START: i64 = 5_000_000_000;
+
+    fn polled_states(runtime: &mut Runtime, instance: u64) -> Vec<xr::SessionState> {
+        let mut states = Vec::new();
+        while let Some(change) = runtime.poll_event(instance).unwrap() {
+            states.push(change.state);
+        }
+        states
+    }
+
+    fn begin_session(runtime: &mut Runtime) -> (u64, u64) {
+        let (instance, session) = open_session(runtime);
+        runtime.begin_session(session, STEREO).unwrap();
+        (instance, session)
+    }
+
+    #[test]
+    fn a_new_session_becomes_ready() {
+        with_a_server(|runtime| {
+            let (instance, session) = open_session(runtime);
+
+            let first = runtime.poll_event(instance).unwrap().unwrap();
+
+            assert_eq!(first.session, session);
+            assert_eq!(first.state, xr::SessionState::IDLE);
+            assert_eq!(polled_states(runtime, instance), [xr::SessionState::READY]);
+            assert_eq!(runtime.poll_event(instance), Ok(None));
+        });
+    }
+
+    #[test]
+    fn events_need_a_valid_instance() {
+        let mut runtime = runtime_without_a_server();
+
+        assert_eq!(
+            runtime.poll_event(NO_SUCH_HANDLE),
+            Err(xr::Result::ERROR_HANDLE_INVALID)
+        );
+    }
+
+    #[test]
+    fn a_begun_session_becomes_focused() {
+        with_a_server(|runtime| {
+            let (instance, session) = open_session(runtime);
+            polled_states(runtime, instance);
+
+            runtime.begin_session(session, STEREO).unwrap();
+
+            assert_eq!(
+                polled_states(runtime, instance),
+                [
+                    xr::SessionState::SYNCHRONIZED,
+                    xr::SessionState::VISIBLE,
+                    xr::SessionState::FOCUSED
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn a_session_begins_only_once_and_only_in_stereo() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+
+            assert_eq!(
+                runtime.begin_session(session, xr::ViewConfigurationType::PRIMARY_MONO),
+                Err(xr::Result::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED)
+            );
+            assert_eq!(runtime.begin_session(session, STEREO), Ok(()));
+            assert_eq!(
+                runtime.begin_session(session, STEREO),
+                Err(xr::Result::ERROR_SESSION_RUNNING)
+            );
+        });
+    }
+
+    #[test]
+    fn a_session_leaves_through_stopping_idle_and_exiting() {
+        with_a_server(|runtime| {
+            let (instance, session) = begin_session(runtime);
+            polled_states(runtime, instance);
+
+            runtime.request_exit_session(session).unwrap();
+            let after_request = polled_states(runtime, instance);
+            runtime.end_session(session).unwrap();
+            let after_end = polled_states(runtime, instance);
+
+            assert_eq!(
+                after_request,
+                [
+                    xr::SessionState::VISIBLE,
+                    xr::SessionState::SYNCHRONIZED,
+                    xr::SessionState::STOPPING
+                ]
+            );
+            assert_eq!(
+                after_end,
+                [xr::SessionState::IDLE, xr::SessionState::EXITING]
+            );
+        });
+    }
+
+    #[test]
+    fn asking_to_exit_twice_changes_nothing_more() {
+        with_a_server(|runtime| {
+            let (instance, session) = begin_session(runtime);
+            runtime.request_exit_session(session).unwrap();
+            polled_states(runtime, instance);
+
+            assert_eq!(runtime.request_exit_session(session), Ok(()));
+            assert_eq!(polled_states(runtime, instance), []);
+        });
+    }
+
+    #[test]
+    fn a_session_cannot_end_before_it_is_stopping() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+
+            assert_eq!(
+                runtime.end_session(session),
+                Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
+            );
+            assert_eq!(
+                runtime.request_exit_session(session),
+                Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
+            );
+
+            runtime.begin_session(session, STEREO).unwrap();
+
+            assert_eq!(
+                runtime.end_session(session),
+                Err(xr::Result::ERROR_SESSION_NOT_STOPPING)
+            );
+        });
+    }
+
+    #[test]
+    fn an_ended_session_cannot_begin_again() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            runtime.request_exit_session(session).unwrap();
+            runtime.end_session(session).unwrap();
+
+            assert_eq!(
+                runtime.begin_session(session, STEREO),
+                Err(xr::Result::ERROR_SESSION_NOT_READY)
+            );
+        });
+    }
+
+    #[test]
+    fn closing_the_session_drops_its_unread_events() {
+        with_a_server(|runtime| {
+            let (instance, session) = open_session(runtime);
+
+            runtime.destroy_session(session).unwrap();
+
+            assert_eq!(runtime.poll_event(instance), Ok(None));
+        });
+    }
+
+    #[test]
+    fn frames_need_a_running_session() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+
+            assert_eq!(
+                runtime.wait_frame(session, START),
+                Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
+            );
+            assert_eq!(
+                runtime.begin_frame(session),
+                Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
+            );
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE),
+                Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
+            );
+        });
+    }
+
+    #[test]
+    fn a_running_session_gives_one_frame_per_period() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+
+            let first = runtime.wait_frame(session, START).unwrap();
+            assert_eq!(runtime.begin_frame(session), Ok(Begun::Fresh));
+            assert_eq!(runtime.end_frame(session, OPAQUE), Ok(()));
+            let second = runtime.wait_frame(session, START + 1).unwrap();
+
+            assert!(first.should_render);
+            assert_eq!(first.timing.wake_at_nanos, START);
+            assert_eq!(
+                second.timing.wake_at_nanos,
+                START + crate::frames::FRAME_PERIOD_NANOS
+            );
+        });
+    }
+
+    #[test]
+    fn a_stopping_session_is_told_not_to_render() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            runtime.request_exit_session(session).unwrap();
+
+            let frame = runtime.wait_frame(session, START).unwrap();
+
+            assert!(!frame.should_render);
+        });
+    }
+
+    #[test]
+    fn a_frame_must_be_ended_with_the_opaque_blend_mode() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            runtime.wait_frame(session, START).unwrap();
+            runtime.begin_frame(session).unwrap();
+
+            assert_eq!(
+                runtime.end_frame(session, xr::EnvironmentBlendMode::ADDITIVE),
+                Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED)
+            );
+            assert_eq!(runtime.end_frame(session, OPAQUE), Ok(()));
         });
     }
 }

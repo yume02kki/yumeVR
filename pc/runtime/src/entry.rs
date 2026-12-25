@@ -1,6 +1,7 @@
 //! Every pointer here comes from the OpenXR loader or the game. OpenXR promises that each one is
 //! either null or points at a valid value of its type, so each is checked for null and then used.
 
+use crate::frames::{Begun, FRAME_PERIOD_NANOS};
 use crate::runtime::{
     API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, MAX_LAYERS, MAX_SWAPCHAIN_HEIGHT,
     MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION, Runtime, SYSTEM_NAME,
@@ -14,6 +15,7 @@ use openxr_sys::pfn::VoidFunction;
 use openxr_sys::platform::{VkInstance, VkPhysicalDevice};
 use std::ffi::{CStr, c_char};
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use yume_ipc::default_socket_path;
 
 const LOADER_INTERFACE_VERSION: u32 = 1;
@@ -31,6 +33,13 @@ unsafe extern "system" {
         count: *mut u32,
         devices: *mut VkPhysicalDevice,
     ) -> i32;
+}
+
+static CLOCK_START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+fn now_nanos() -> i64 {
+    let nanos = CLOCK_START.elapsed().as_nanos() as i64;
+    nanos.max(1)
 }
 
 fn runtime() -> MutexGuard<'static, Runtime> {
@@ -140,6 +149,13 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
         "xrGetSystemProperties" => get_system_properties as *const (),
+        "xrPollEvent" => poll_event as *const (),
+        "xrBeginSession" => begin_session as *const (),
+        "xrEndSession" => end_session as *const (),
+        "xrRequestExitSession" => request_exit_session as *const (),
+        "xrWaitFrame" => wait_frame as *const (),
+        "xrBeginFrame" => begin_frame as *const (),
+        "xrEndFrame" => end_frame as *const (),
         "xrEnumerateReferenceSpaces" => enumerate_reference_spaces as *const (),
         "xrCreateReferenceSpace" => create_reference_space as *const (),
         "xrCreateActionSpace" => create_action_space as *const (),
@@ -784,6 +800,98 @@ unsafe extern "system" fn get_action_state_pose(
     }
     state.is_active = xr::FALSE;
     xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn poll_event(
+    instance: xr::Instance,
+    event_data: *mut xr::EventDataBuffer,
+) -> xr::Result {
+    if event_data.is_null() {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let change = match runtime().poll_event(instance.into_raw()) {
+        Ok(Some(change)) => change,
+        Ok(None) => return xr::Result::EVENT_UNAVAILABLE,
+        Err(error) => return error,
+    };
+    let event = xr::EventDataSessionStateChanged {
+        ty: xr::StructureType::EVENT_DATA_SESSION_STATE_CHANGED,
+        next: std::ptr::null(),
+        session: xr::Session::from_raw(change.session),
+        state: change.state,
+        time: xr::Time::from_nanos(now_nanos()),
+    };
+    let event_data = event_data.cast::<xr::EventDataSessionStateChanged>();
+    unsafe { event_data.write(event) };
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn begin_session(
+    session: xr::Session,
+    begin_info: *const xr::SessionBeginInfo,
+) -> xr::Result {
+    let Some(begin_info) = (unsafe { begin_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let view_configuration = begin_info.primary_view_configuration_type;
+    result_of(runtime().begin_session(session.into_raw(), view_configuration))
+}
+
+unsafe extern "system" fn end_session(session: xr::Session) -> xr::Result {
+    result_of(runtime().end_session(session.into_raw()))
+}
+
+unsafe extern "system" fn request_exit_session(session: xr::Session) -> xr::Result {
+    result_of(runtime().request_exit_session(session.into_raw()))
+}
+
+unsafe extern "system" fn wait_frame(
+    session: xr::Session,
+    _wait_info: *const xr::FrameWaitInfo,
+    frame_state: *mut xr::FrameState,
+) -> xr::Result {
+    let Some(frame_state) = (unsafe { frame_state.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let waited = runtime().wait_frame(session.into_raw(), now_nanos());
+    let next_frame = match waited {
+        Ok(next_frame) => next_frame,
+        Err(error) => return error,
+    };
+    sleep_until(next_frame.timing.wake_at_nanos);
+    frame_state.predicted_display_time = xr::Time::from_nanos(next_frame.timing.display_at_nanos);
+    frame_state.predicted_display_period = xr::Duration::from_nanos(FRAME_PERIOD_NANOS);
+    frame_state.should_render = next_frame.should_render.into();
+    xr::Result::SUCCESS
+}
+
+fn sleep_until(wake_at_nanos: i64) {
+    let nanos_left = wake_at_nanos - now_nanos();
+    if nanos_left > 0 {
+        std::thread::sleep(Duration::from_nanos(nanos_left as u64));
+    }
+}
+
+unsafe extern "system" fn begin_frame(
+    session: xr::Session,
+    _begin_info: *const xr::FrameBeginInfo,
+) -> xr::Result {
+    match runtime().begin_frame(session.into_raw()) {
+        Ok(Begun::Fresh) => xr::Result::SUCCESS,
+        Ok(Begun::DiscardedPrevious) => xr::Result::FRAME_DISCARDED,
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn end_frame(
+    session: xr::Session,
+    end_info: *const xr::FrameEndInfo,
+) -> xr::Result {
+    let Some(end_info) = (unsafe { end_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let blend_mode = end_info.environment_blend_mode;
+    result_of(runtime().end_frame(session.into_raw(), blend_mode))
 }
 
 #[cfg(test)]

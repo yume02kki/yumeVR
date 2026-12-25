@@ -5,7 +5,6 @@ pub type Stub = extern "system" fn() -> xr::Result;
 
 pub fn stub_for(name: &str) -> Option<Stub> {
     let stub: Stub = match name {
-        "xrPollEvent" => poll_event,
         "xrResultToString" => result_to_string,
         "xrStructureTypeToString" => structure_type_to_string,
         "xrGetReferenceSpaceBoundsRect" => get_reference_space_bounds_rect,
@@ -17,12 +16,6 @@ pub fn stub_for(name: &str) -> Option<Stub> {
         "xrAcquireSwapchainImage" => acquire_swapchain_image,
         "xrWaitSwapchainImage" => wait_swapchain_image,
         "xrReleaseSwapchainImage" => release_swapchain_image,
-        "xrBeginSession" => begin_session,
-        "xrEndSession" => end_session,
-        "xrRequestExitSession" => request_exit_session,
-        "xrWaitFrame" => wait_frame,
-        "xrBeginFrame" => begin_frame,
-        "xrEndFrame" => end_frame,
         "xrLocateViews" => locate_views,
         "xrGetCurrentInteractionProfile" => get_current_interaction_profile,
         "xrEnumerateBoundSourcesForAction" => enumerate_bound_sources_for_action,
@@ -37,10 +30,6 @@ pub fn stub_for(name: &str) -> Option<Stub> {
 fn not_built(name: &str) -> xr::Result {
     log(&format!("the game called {name}, which is not built yet"));
     xr::Result::ERROR_FUNCTION_UNSUPPORTED
-}
-
-extern "system" fn poll_event() -> xr::Result {
-    not_built("xrPollEvent")
 }
 
 extern "system" fn result_to_string() -> xr::Result {
@@ -87,30 +76,6 @@ extern "system" fn release_swapchain_image() -> xr::Result {
     not_built("xrReleaseSwapchainImage")
 }
 
-extern "system" fn begin_session() -> xr::Result {
-    not_built("xrBeginSession")
-}
-
-extern "system" fn end_session() -> xr::Result {
-    not_built("xrEndSession")
-}
-
-extern "system" fn request_exit_session() -> xr::Result {
-    not_built("xrRequestExitSession")
-}
-
-extern "system" fn wait_frame() -> xr::Result {
-    not_built("xrWaitFrame")
-}
-
-extern "system" fn begin_frame() -> xr::Result {
-    not_built("xrBeginFrame")
-}
-
-extern "system" fn end_frame() -> xr::Result {
-    not_built("xrEndFrame")
-}
-
 extern "system" fn locate_views() -> xr::Result {
     not_built("xrLocateViews")
 }
@@ -141,7 +106,7 @@ mod tests {
 
     #[test]
     fn a_call_that_is_not_built_returns_an_error() {
-        let stub = stub_for("xrWaitFrame").unwrap();
+        let stub = stub_for("xrLocateViews").unwrap();
 
         assert_eq!(stub(), xr::Result::ERROR_FUNCTION_UNSUPPORTED);
     }
