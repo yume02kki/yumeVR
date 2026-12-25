@@ -59,7 +59,7 @@ impl App {
     fn what_to_show(&mut self) -> Shown {
         let (report, problem) = {
             let shared = locked(&self.shared);
-            (shared.report, shared.problem.clone())
+            (shared.report.clone(), shared.problem.clone())
         };
         if let Some(report) = &report
             && self.last_mic_check.elapsed() >= MIC_CHECK_INTERVAL

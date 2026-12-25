@@ -71,6 +71,7 @@ HMD                                    PC
 | 9 | Vibration | PC to HMD | UDP | yes |
 | 10 | Game sound | PC to HMD | UDP | no |
 | 11 | Mic sound | HMD to PC | UDP | no |
+| 12 | Device status | HMD to PC | UDP | no |
 
 A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres, then rotation x, y, z, w. Directions match OpenXR: x is right, y is up and -z is forward.
 
@@ -151,6 +152,15 @@ It's one wide picture with both eyes side by side. The PC sends a complete pictu
 
 **Bye**, 1 byte: the reason.
 
+**Device status**, 3 to 67 bytes. The HMD sends it about once a second.
+
+| Field | Size |
+|---|---|
+| Battery of the head, the left controller and the right controller | 1 byte each |
+| The HMD's name, as UTF-8 text | the rest, at most 64 bytes |
+
+A battery is 0 to 100 percent, or 255 when the HMD doesn't know it. A PC that never gets this message shows no battery and no name.
+
 **Game sound** and **Mic sound:** Opus data, 10 ms in each packet, at 48 kHz. Game sound is stereo and the mic is mono. While muted, the HMD sends no mic packets at all.
 
 ## 7. When packets go wrong
@@ -163,6 +173,7 @@ It's one wide picture with both eyes side by side. The PC sends a complete pictu
 | Video frame | skip it. The picture may glitch until the next keyframe | ignore it if a newer one has started |
 | Vibration | that buzz is missed | play it anyway |
 | Game sound, Mic sound | cover the gap with a short fade | drop it if its moment has passed |
+| Device status | wait for the next one | ignore it if a newer one has arrived |
 
 ## 8. Clocks
 

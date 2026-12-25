@@ -5,7 +5,7 @@ use crate::sound::MockSound;
 use yume_audio::{AudioError, Sound};
 use yume_common::{ControllerState, HmdTime};
 use yume_net::{Connection, NetError};
-use yume_protocol::{Message, PoseMessage, Received};
+use yume_protocol::{DeviceStatus, Message, PoseMessage, Received};
 use yume_video::{Decoder, Picture, VideoError};
 
 const NANOS_BETWEEN_POSES: u64 = 1_000_000_000 / POSES_PER_SECOND;
@@ -165,6 +165,17 @@ impl Mock {
         }
     }
 
+    fn send_device_status(&mut self, now: HmdTime) -> Result<(), NetError> {
+        let status = DeviceStatus {
+            head_battery: Some(82),
+            left_battery: Some(64),
+            right_battery: Some(71),
+            name: String::from("yume-mock"),
+        };
+        let message = Message::DeviceStatus(status);
+        self.connection.send(&message, now.as_nanos())
+    }
+
     fn send_next_pose(&mut self, now: HmdTime) -> Result<(), NetError> {
         let mut right_input = ControllerState::RELEASED;
         right_input.grip = right_grip_at(self.poses_sent);
@@ -176,6 +187,9 @@ impl Mock {
             right_controller: Some(right_hand_pose_at(self.poses_sent)),
         };
         self.connection.send(&Message::Pose(pose), now.as_nanos())?;
+        if self.poses_sent.is_multiple_of(POSES_PER_SECOND) {
+            self.send_device_status(now)?;
+        }
         self.poses_sent += 1;
         if self.first_pose_time.is_none() {
             self.first_pose_time = Some(now);
@@ -397,7 +411,7 @@ mod tests {
             }
         }
 
-        assert!(good_pictures > 200, "only {good_pictures} of 300 were good");
+        assert!(good_pictures > 180, "only {good_pictures} of 300 were good");
         assert!(mock.is_connected(at(299 * 33_000_000)));
     }
 

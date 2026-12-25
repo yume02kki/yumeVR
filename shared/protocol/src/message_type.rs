@@ -11,6 +11,7 @@ pub enum MessageType {
     Vibration = 9,
     GameSound = 10,
     MicSound = 11,
+    DeviceStatus = 12,
 }
 
 impl MessageType {
@@ -31,6 +32,7 @@ impl MessageType {
             9 => Some(MessageType::Vibration),
             10 => Some(MessageType::GameSound),
             11 => Some(MessageType::MicSound),
+            12 => Some(MessageType::DeviceStatus),
             _ => None,
         }
     }
@@ -42,7 +44,7 @@ mod tests {
 
     #[test]
     fn every_number_from_the_protocol_table_round_trips() {
-        for byte in 1..=11 {
+        for byte in 1..=12 {
             let message_type = MessageType::from_byte(byte).unwrap();
 
             assert_eq!(message_type.to_byte(), byte);
@@ -52,7 +54,7 @@ mod tests {
     #[test]
     fn numbers_outside_the_table_are_refused() {
         assert_eq!(MessageType::from_byte(0), None);
-        assert_eq!(MessageType::from_byte(12), None);
+        assert_eq!(MessageType::from_byte(13), None);
         assert_eq!(MessageType::from_byte(255), None);
     }
 

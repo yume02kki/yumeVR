@@ -13,3 +13,4 @@ pub use running::{Report, RunningServer, Setup};
 pub use sound::SoundStatus;
 pub use status::{Status, status_line};
 pub use video_stream::VideoStatus;
+pub use yume_protocol::DeviceStatus;

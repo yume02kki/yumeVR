@@ -9,7 +9,9 @@ use yume_common::{PcTime, Pose};
 use yume_compositor::Compositor;
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
 use yume_net::{Connection, NetError};
-use yume_protocol::{Controller, Message, PoseMessage, Received, Vibration, VideoFrame};
+use yume_protocol::{
+    Controller, DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame,
+};
 use yume_video::{CardEncoder, VideoError};
 
 #[derive(Debug)]
@@ -29,6 +31,8 @@ pub struct Server {
     hmd_was_connected: bool,
     newest_pose: Option<PoseMessage>,
     newest_pose_counter: Option<u32>,
+    device_status: Option<DeviceStatus>,
+    device_status_counter: Option<u32>,
     bad_packets: u64,
 }
 
@@ -44,6 +48,8 @@ impl Server {
             hmd_was_connected: false,
             newest_pose: None,
             newest_pose_counter: None,
+            device_status: None,
+            device_status_counter: None,
             bad_packets: 0,
         })
     }
@@ -112,6 +118,10 @@ impl Server {
         sent.map_err(ServerError::Net)
     }
 
+    pub fn device_status(&self) -> Option<&DeviceStatus> {
+        self.device_status.as_ref()
+    }
+
     pub fn is_showing_a_game(&self) -> bool {
         self.games.is_showing_a_game()
     }
@@ -120,6 +130,8 @@ impl Server {
         if !self.connection.is_connected(now.as_nanos()) {
             self.newest_pose = None;
             self.newest_pose_counter = None;
+            self.device_status = None;
+            self.device_status_counter = None;
         }
         self.receive_everything(now).map_err(ServerError::Net)?;
         self.move_sound(now).map_err(ServerError::Net)?;
@@ -204,6 +216,10 @@ impl Server {
             self.sound.add_mic_sound(opus, received.counter);
             return;
         }
+        if let Message::DeviceStatus(device_status) = received.message {
+            self.keep_device_status(device_status, received.counter);
+            return;
+        }
         let Message::Pose(pose) = received.message else {
             return;
         };
@@ -214,6 +230,16 @@ impl Server {
         }
         self.newest_pose = Some(pose);
         self.newest_pose_counter = Some(received.counter);
+    }
+
+    fn keep_device_status(&mut self, device_status: DeviceStatus, counter: u32) {
+        if let Some(newest_counter) = self.device_status_counter
+            && counter <= newest_counter
+        {
+            return;
+        }
+        self.device_status = Some(device_status);
+        self.device_status_counter = Some(counter);
     }
 
     fn send_video_if_due(&mut self, now: PcTime) -> Result<(), ServerError> {
@@ -597,5 +623,49 @@ mod tests {
         let sound = server.status(at(20 * TEN_MILLIS)).sound;
         assert_eq!(sound.mic_pieces_received, 20);
         assert_eq!(sound.mic_gaps_covered, 0);
+    }
+
+    fn status_named(name: &str) -> Message {
+        Message::DeviceStatus(DeviceStatus {
+            head_battery: Some(82),
+            left_battery: Some(64),
+            right_battery: None,
+            name: String::from(name),
+        })
+    }
+
+    #[test]
+    fn the_hmd_says_its_name_and_batteries() {
+        let (mut server, mut hmd) = server_and_hmd();
+
+        hmd.send(&status_named("Quest 3"), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        let status = server.device_status().unwrap();
+        assert_eq!(status.name, "Quest 3");
+        assert_eq!(status.head_battery, Some(82));
+        assert_eq!(status.right_battery, None);
+    }
+
+    #[test]
+    fn a_device_status_that_arrives_late_is_ignored() {
+        let (mut server, mut link) = server_and_raw_hmd_link();
+
+        send(&mut link, &status_named("new"), 9);
+        send(&mut link, &status_named("old"), 8);
+        server.step(at(0)).unwrap();
+
+        assert_eq!(server.device_status().unwrap().name, "new");
+    }
+
+    #[test]
+    fn the_device_status_is_forgotten_when_the_hmd_is_gone() {
+        let (mut server, mut hmd) = server_and_hmd();
+        hmd.send(&status_named("Quest 3"), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        server.step(at(3_000_000_000)).unwrap();
+
+        assert!(server.device_status().is_none());
     }
 }

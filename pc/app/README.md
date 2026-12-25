@@ -9,7 +9,8 @@ yume-app [software]
 `software` means the same as for `yume-server`: encode on the processor. Use it with `yume-mock`.
 
 - **Welcome** shows while no headset is connected, with this PC's address to type on the Quest.
-- **Ready** shows the headset and both controllers, green while they are tracked, and a line about
+- **Ready** shows the headset's name, and the headset and both controllers with their batteries, green
+  while they are tracked. Under them is a line about
   video, sound, the mic and running games.
 - The ☰ menu opens the tracker screen and exits. Rows that say "Not built yet" do nothing.
 - **Pair tracker** only explains that Vive trackers are not supported yet (#36).

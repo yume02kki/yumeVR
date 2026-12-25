@@ -120,12 +120,24 @@ pub fn status(ui: &Ui, shown: &Shown, height: f32) -> Wish {
 }
 
 fn connection_words(report: &Report) -> String {
+    let name = match &report.devices {
+        Some(devices) if !devices.name.is_empty() => devices.name.as_str(),
+        _ => "Headset",
+    };
     match report.status.clock_check {
         Some(clock_check) => {
             let millis = clock_check.round_trip_nanos as f64 / 1_000_000.0;
-            format!("Headset · 90 Hz · {millis:.0} ms")
+            format!("{name} · 90 Hz · {millis:.0} ms")
         }
-        None => String::from("Headset · 90 Hz"),
+        None => format!("{name} · 90 Hz"),
+    }
+}
+
+fn state_words(tracked: bool, battery: Option<u8>) -> String {
+    match (tracked, battery) {
+        (false, _) => String::from("off"),
+        (true, Some(percent)) => format!("{percent}%"),
+        (true, None) => String::from("on"),
     }
 }
 
@@ -143,18 +155,37 @@ fn small_text(ui: &Ui, y: f32, words: &str) {
 
 fn devices(ui: &Ui, report: &Report) -> Wish {
     let head_tracked = report.status.head.is_some();
+    let mut batteries = [None, None, None];
+    if let Some(devices) = &report.devices {
+        batteries = [
+            devices.head_battery,
+            devices.left_battery,
+            devices.right_battery,
+        ];
+    }
     let all = [
-        (Icon::Headset, "Headset", head_tracked),
-        (Icon::Controller, "Left", report.left_hand_tracked),
-        (Icon::Controller, "Right", report.right_hand_tracked),
+        (Icon::Headset, "Headset", head_tracked, batteries[0]),
+        (
+            Icon::Controller,
+            "Left",
+            report.left_hand_tracked,
+            batteries[1],
+        ),
+        (
+            Icon::Controller,
+            "Right",
+            report.right_hand_tracked,
+            batteries[2],
+        ),
     ];
     let top = LINE_Y + 16.0;
     let mut middle_x = look::SIDE + 24.0;
-    for (which, name, tracked) in all {
-        let (color, state) = match tracked {
-            true => (look::DONE, "on"),
-            false => (look::MUTED_TEXT, "off"),
+    for (which, name, tracked, battery) in all {
+        let color = match tracked {
+            true => look::DONE,
+            false => look::MUTED_TEXT,
         };
+        let state = state_words(tracked, battery);
         icon(ui, which, pos2(middle_x, top + 15.0), 30.0, color);
         text_in_the_middle(
             ui,
@@ -166,7 +197,7 @@ fn devices(ui: &Ui, report: &Report) -> Wish {
         text_in_the_middle(
             ui,
             pos2(middle_x, top + 58.0),
-            state,
+            &state,
             look::semibold(11.0),
             look::SECOND_TEXT,
         );

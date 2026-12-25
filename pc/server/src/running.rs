@@ -8,6 +8,7 @@ use yume_common::PcTime;
 use yume_compositor::Compositor;
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, UdpLink};
+use yume_protocol::DeviceStatus;
 use yume_video::{CardEncoder, CardPicture, VideoError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,9 +17,10 @@ pub struct Setup {
     pub software: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub status: Status,
+    pub devices: Option<DeviceStatus>,
     pub left_hand_tracked: bool,
     pub right_hand_tracked: bool,
     pub games: usize,
@@ -81,6 +83,7 @@ impl RunningServer {
         let tracking = self.server.tracking(now);
         Report {
             status: self.server.status(now),
+            devices: self.server.device_status().cloned(),
             left_hand_tracked: tracking.left.pose.is_some(),
             right_hand_tracked: tracking.right.pose.is_some(),
             games: self.ipc.client_count(),

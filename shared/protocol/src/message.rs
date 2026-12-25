@@ -1,5 +1,6 @@
 use crate::{
-    BodyError, Bye, Config, Hello, MessageType, Pong, PoseMessage, Ready, Vibration, VideoFrame,
+    BodyError, Bye, Config, DeviceStatus, Hello, MessageType, Pong, PoseMessage, Ready, Vibration,
+    VideoFrame,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +16,7 @@ pub enum Message {
     Vibration(Vibration),
     GameSound { opus: Vec<u8> },
     MicSound { opus: Vec<u8> },
+    DeviceStatus(DeviceStatus),
 }
 
 impl Message {
@@ -31,6 +33,7 @@ impl Message {
             Message::Vibration(_) => MessageType::Vibration,
             Message::GameSound { .. } => MessageType::GameSound,
             Message::MicSound { .. } => MessageType::MicSound,
+            Message::DeviceStatus(_) => MessageType::DeviceStatus,
         }
     }
 
@@ -47,6 +50,7 @@ impl Message {
             Message::Vibration(vibration) => vibration.to_bytes().to_vec(),
             Message::GameSound { opus } => opus.clone(),
             Message::MicSound { opus } => opus.clone(),
+            Message::DeviceStatus(status) => status.to_bytes(),
         }
     }
 
@@ -67,6 +71,7 @@ impl Message {
             MessageType::MicSound => Message::MicSound {
                 opus: body.to_vec(),
             },
+            MessageType::DeviceStatus => Message::DeviceStatus(DeviceStatus::from_bytes(body)?),
         };
         Ok(message)
     }

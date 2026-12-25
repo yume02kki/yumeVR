@@ -4,4 +4,6 @@ pub enum BodyError {
     UnknownController(u8),
     StrengthOutOfRange,
     UnknownVideoFormat(u8),
+    BatteryOutOfRange(u8),
+    NameIsNotText,
 }
