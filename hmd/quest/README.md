@@ -4,11 +4,27 @@ The Quest app. It opens a menu that floats in your real room, where you choose a
 
 To move the window, point at it and hold the side button. While you hold it, the thumbstick pushes it farther or pulls it nearer.
 
-There is no networking yet, so the PC, the PIN and the numbers are examples. The app plays the PC's part:
+## Connecting to the PC
 
-- **Connect** shows the PIN and connects by itself after a few seconds.
-- **Other computer** shows the PIN too, but nothing ever answers.
+Start `yume-server` on the PC first. The PC and the HMD must be on the same network.
+
+- **Connect** looks for the PC by itself. The first time it shows a PIN: type it on the PC. After that the HMD keeps a key and connects by itself every time the app opens.
+- **Other computer** forgets that key and shows a new PIN, for pairing with a different PC.
+- **Disconnect** stops talking to the PC.
 - **Back to the game** closes the menu. Hold the menu button on the left controller to open it again. This also brings back a window that you left somewhere else.
+
+While it is connected, the app sends your head, hands and buttons to the PC, shows the game's picture in place of your room, and buzzes the controllers when the game asks. While the menu is open the game gets no button presses.
+
+The Quest decompresses the video with its own video chip. Each picture comes with the head position the PC drew it for, and the Quest shifts the picture to where your head is now. That keeps the world still when you turn your head, also when a picture is late.
+
+If the HMD never finds the PC, the network may be blocking messages to everyone. Then give it the PC's address in a file:
+
+```
+echo 192.168.1.20 > pc.txt
+adb push pc.txt /sdcard/Android/data/io.github.yume02kki.yumequest/files/pc.txt
+```
+
+Not built yet: sound and the mic (#32), and battery levels.
 
 ## Tools
 
@@ -58,7 +74,13 @@ adb logcat -s RustStdoutStderr
 |---|---|
 | `src/lib.rs` | Starts everything and runs the main loop |
 | `src/scene.rs` | What floats in your room: the window, the controllers and their rays |
-| `src/menu.rs` | Which screen the menu shows, and what its buttons do |
+| `src/menu.rs` | Which screen the menu shows, and what its buttons ask for |
+| `src/pc.rs` | Talks to the PC: pairs, sends your movement, keeps what comes back |
+| `src/pc_link.rs` | The wire to the PC, which also finds the PC on the network |
+| `src/movement.rs` | Turns your head, hands and buttons into the message for the PC |
+| `src/decoder.rs` | Decompresses the PC's video with the Quest's video chip |
+| `src/game_picture.rs`, `src/game_picture.vert`, `src/game_picture.frag` | Show a decompressed picture to both eyes |
+| `src/game_screen.rs` | One eye's images for the game's picture |
 | `src/screens/` | How each screen looks. They are SVG files, and `window.svg` goes around the others |
 | `src/drawing.rs` | Turns a screen into pixels, and finds the button at a spot |
 | `src/window.rs` | The floating window: where it is, what you point at, and how it moves |

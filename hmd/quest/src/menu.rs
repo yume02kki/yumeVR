@@ -1,29 +1,22 @@
-//! Which screen the menu shows, and what its buttons do.
+//! Which screen the menu shows, and what its buttons ask for.
 
+use crate::pc::{Numbers, PcStatus};
 use std::time::{Duration, Instant};
 
-// Examples, until the app finds PCs and talks to them.
-const WIFI: &str = "Home Wi-Fi";
-const PC: &str = "desktop";
-const OTHER_PC: &str = "your PC";
-const PIN: &str = "4072";
-const TIME_TO_TYPE_THE_PIN: Duration = Duration::from_secs(6);
-const TIME_TO_CONNECT: Duration = Duration::from_secs(2);
-
 const HOLD_TO_OPEN: Duration = Duration::from_millis(500);
+const PC: &str = "your PC";
 
-enum Screen {
-    ChoosePc,
-    Pin,
-    Connecting,
-    Connected,
-    CantReach,
+/// What a button asks the app to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    Connect,
+    ConnectToAnotherPc,
+    Leave,
 }
 
 pub struct Menu {
-    screen: Screen,
-    shown_since: Instant,
-    pc: &'static str,
+    pc: PcStatus,
+    numbers: Numbers,
     is_open: bool,
     button_held_since: Option<Instant>,
     hold_is_done: bool,
@@ -32,9 +25,8 @@ pub struct Menu {
 impl Menu {
     pub fn new() -> Menu {
         Menu {
-            screen: Screen::ChoosePc,
-            shown_since: Instant::now(),
-            pc: PC,
+            pc: PcStatus::NotAsked,
+            numbers: Numbers::default(),
             is_open: true,
             button_held_since: None,
             hold_is_done: false,
@@ -46,19 +38,16 @@ impl Menu {
     }
 
     /// The names are the ids in the screen files.
-    pub fn press(&mut self, button: &str) {
+    pub fn press(&mut self, button: &str) -> Option<Wish> {
         match button {
-            "connect" => self.show(Screen::Pin),
-            "other-computer" => {
-                self.pc = OTHER_PC;
-                self.show(Screen::Pin);
+            "connect" => Some(Wish::Connect),
+            "other-computer" => Some(Wish::ConnectToAnotherPc),
+            "leave" => Some(Wish::Leave),
+            "back-to-game" => {
+                self.is_open = false;
+                None
             }
-            "leave" => {
-                self.pc = PC;
-                self.show(Screen::ChoosePc);
-            }
-            "back-to-game" => self.is_open = false,
-            _ => {}
+            _ => None,
         }
     }
 
@@ -78,40 +67,34 @@ impl Menu {
         true
     }
 
-    /// Plays the PC's part for now. No PC ever answers "Other computer".
-    pub fn play_the_pc(&mut self) {
-        let waited = self.shown_since.elapsed();
-        match self.screen {
-            Screen::Pin if waited >= TIME_TO_TYPE_THE_PIN => {
-                if self.pc == PC {
-                    self.show(Screen::Connecting);
-                } else {
-                    self.show(Screen::CantReach);
-                }
-            }
-            Screen::Connecting if waited >= TIME_TO_CONNECT => self.show(Screen::Connected),
-            _ => {}
+    /// The menu comes back by itself when the PC is lost, so you are never left in the dark.
+    pub fn show_the_pc(&mut self, pc: PcStatus, numbers: Numbers) {
+        if pc != PcStatus::Connected && self.pc == PcStatus::Connected {
+            self.is_open = true;
         }
+        self.pc = pc;
+        self.numbers = numbers;
     }
 
     pub fn svg(&self) -> String {
-        let screen = match self.screen {
-            Screen::ChoosePc => include_str!("screens/choose_pc.svg"),
-            Screen::Pin => include_str!("screens/pin.svg"),
-            Screen::Connecting => include_str!("screens/connecting.svg"),
-            Screen::Connected => include_str!("screens/connected.svg"),
-            Screen::CantReach => include_str!("screens/cant_reach.svg"),
+        let (screen, pin) = match self.pc {
+            PcStatus::NotAsked => (include_str!("screens/choose_pc.svg"), String::new()),
+            PcStatus::ShowingPin(pin) => (include_str!("screens/pin.svg"), pin.as_text()),
+            PcStatus::Connecting => (include_str!("screens/connecting.svg"), String::new()),
+            PcStatus::Connected => (include_str!("screens/connected.svg"), String::new()),
+            PcStatus::CantReach => (include_str!("screens/cant_reach.svg"), String::new()),
+        };
+        let delay = match self.numbers.delay_millis {
+            Some(millis) => format!("{millis} ms"),
+            None => String::from("–"),
         };
         include_str!("screens/window.svg")
             .replace("{screen}", screen)
-            .replace("{wifi}", WIFI)
-            .replace("{pc}", self.pc)
-            .replace("{pin}", PIN)
+            .replace("{pc}", PC)
+            .replace("{pin}", &pin)
+            .replace("{frames}", &self.numbers.frames_a_second.to_string())
+            .replace("{delay}", &delay)
+            .replace("{round-trip}", &self.numbers.round_trip_millis.to_string())
             .replace("{version}", env!("CARGO_PKG_VERSION"))
-    }
-
-    fn show(&mut self, screen: Screen) {
-        self.screen = screen;
-        self.shown_since = Instant::now();
     }
 }

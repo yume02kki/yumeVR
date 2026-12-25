@@ -3,6 +3,8 @@
 use crate::hmd::place_of;
 use glam::Mat4;
 use openxr as xr;
+use yume_common::ControllerState;
+use yume_protocol::{Controller, Vibration};
 
 const HANDS: [&str; 2] = ["/user/hand/left", "/user/hand/right"];
 
@@ -14,7 +16,21 @@ pub struct Controllers {
     side_button: xr::Action<bool>,
     stick: xr::Action<f32>,
     menu_button: xr::Action<bool>,
+    game: GameActions,
     hands: Vec<Hand>,
+}
+
+/// Everything a game on the PC can read from a controller.
+struct GameActions {
+    trigger: xr::Action<f32>,
+    squeeze: xr::Action<f32>,
+    stick: xr::Action<xr::Vector2f>,
+    stick_click: xr::Action<bool>,
+    /// A on the right controller, X on the left.
+    primary: xr::Action<bool>,
+    /// B on the right controller, Y on the left.
+    secondary: xr::Action<bool>,
+    buzz: xr::Action<xr::Haptic>,
 }
 
 struct Hand {
@@ -55,6 +71,15 @@ impl Controllers {
         let side_button = actions.create_action("grab", "Move the window", &both_hands)?;
         let stick = actions.create_action("push", "Push or pull the window", &both_hands)?;
         let menu_button = actions.create_action("open_menu", "Open the menu", &[])?;
+        let game = GameActions {
+            trigger: actions.create_action("trigger", "Trigger", &both_hands)?,
+            squeeze: actions.create_action("squeeze", "Squeeze", &both_hands)?,
+            stick: actions.create_action("stick", "Stick", &both_hands)?,
+            stick_click: actions.create_action("stick_click", "Stick click", &both_hands)?,
+            primary: actions.create_action("primary", "A or X", &both_hands)?,
+            secondary: actions.create_action("secondary", "B or Y", &both_hands)?,
+            buzz: actions.create_action("buzz", "Buzz", &both_hands)?,
+        };
 
         let mut bindings = vec![xr::Binding::new(
             &menu_button,
@@ -71,6 +96,22 @@ impl Controllers {
             bindings.push(xr::Binding::new(&trigger, trigger_path));
             bindings.push(xr::Binding::new(&side_button, side_path));
             bindings.push(xr::Binding::new(&stick, stick_path));
+            bindings.push(xr::Binding::new(&game.trigger, trigger_path));
+        }
+        for (hand, primary, secondary) in [(HANDS[0], "x", "y"), (HANDS[1], "a", "b")] {
+            let path = |end: &str| instance.string_to_path(&format!("{hand}/{end}"));
+            bindings.push(xr::Binding::new(
+                &game.squeeze,
+                path("input/squeeze/value")?,
+            ));
+            bindings.push(xr::Binding::new(&game.stick, path("input/thumbstick")?));
+            let click = path("input/thumbstick/click")?;
+            bindings.push(xr::Binding::new(&game.stick_click, click));
+            let primary = path(&format!("input/{primary}/click"))?;
+            bindings.push(xr::Binding::new(&game.primary, primary));
+            let secondary = path(&format!("input/{secondary}/click"))?;
+            bindings.push(xr::Binding::new(&game.secondary, secondary));
+            bindings.push(xr::Binding::new(&game.buzz, path("output/haptic")?));
         }
         let quest_controllers =
             instance.string_to_path("/interaction_profiles/oculus/touch_controller")?;
@@ -93,6 +134,7 @@ impl Controllers {
             side_button,
             stick,
             menu_button,
+            game,
             hands,
         })
     }
@@ -141,6 +183,47 @@ impl Controllers {
     pub fn menu_button_is_held(&self, session: &xr::Session<xr::OpenGlEs>) -> xr::Result<bool> {
         let button = self.menu_button.state(session, xr::Path::NULL)?;
         Ok(button.current_state)
+    }
+
+    /// What a game reads from each controller. Left, then right.
+    pub fn inputs(&self, session: &xr::Session<xr::OpenGlEs>) -> xr::Result<[ControllerState; 2]> {
+        let mut inputs = [ControllerState::RELEASED; 2];
+        for (input, hand) in inputs.iter_mut().zip(&self.hands) {
+            let stick = self.game.stick.state(session, hand.path)?.current_state;
+            *input = ControllerState {
+                primary_button: self.game.primary.state(session, hand.path)?.current_state,
+                secondary_button: self.game.secondary.state(session, hand.path)?.current_state,
+                menu_button: false,
+                stick_click: self
+                    .game
+                    .stick_click
+                    .state(session, hand.path)?
+                    .current_state,
+                trigger: self.game.trigger.state(session, hand.path)?.current_state,
+                grip: self.game.squeeze.state(session, hand.path)?.current_state,
+                stick_x: stick.x,
+                stick_y: stick.y,
+            };
+        }
+        inputs[0].menu_button = self.menu_button_is_held(session)?;
+        Ok(inputs)
+    }
+
+    pub fn buzz(
+        &self,
+        session: &xr::Session<xr::OpenGlEs>,
+        vibration: &Vibration,
+    ) -> xr::Result<()> {
+        let hand = match vibration.controller {
+            Controller::Left => &self.hands[0],
+            Controller::Right => &self.hands[1],
+        };
+        let length_nanos = i64::from(vibration.length_millis) * 1_000_000;
+        let buzz = xr::HapticVibration::new()
+            .amplitude(vibration.strength.clamp(0.0, 1.0))
+            .duration(xr::Duration::from_nanos(length_nanos))
+            .frequency(xr::FREQUENCY_UNSPECIFIED);
+        self.game.buzz.apply_feedback(session, hand.path, &buzz)
     }
 }
 

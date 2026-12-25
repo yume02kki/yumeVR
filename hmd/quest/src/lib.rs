@@ -2,15 +2,21 @@
 
 mod controller_view;
 mod controllers;
+mod decoder;
 mod drawing;
 mod eye_screen;
 mod fade;
+mod game_picture;
+mod game_screen;
 mod grab;
 mod graphics;
 mod hmd;
 mod menu;
 mod model;
 mod model_file;
+mod movement;
+mod pc;
+mod pc_link;
 mod ray;
 mod room;
 mod scene;
@@ -19,8 +25,10 @@ mod window;
 mod window_painter;
 
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
+use game_picture::GamePicture;
 use graphics::Graphics;
 use hmd::{Hmd, HmdStatus};
+use pc::Pc;
 use scene::Scene;
 use std::error::Error;
 use std::time::Duration;
@@ -39,7 +47,20 @@ fn android_main(app: AndroidApp) {
 fn run(app: &AndroidApp) -> Result<(), Box<dyn Error>> {
     let graphics = Graphics::new()?;
     let mut hmd = Hmd::connect(app, &graphics)?;
-    let mut scene = Scene::new(&graphics.gl, &hmd)?;
+    let private_folder = app
+        .internal_data_path()
+        .ok_or("no folder for the app's files")?;
+    let shared_folder = app
+        .external_data_path()
+        .ok_or("no shared folder for the app")?;
+    let pc = Pc::new(&private_folder, &shared_folder, hmd.name.clone())?;
+    let game = GamePicture::new(
+        &graphics.gl,
+        &hmd.session,
+        graphics.display.as_ptr(),
+        hmd.eye_size(),
+    )?;
+    let mut scene = Scene::new(&graphics.gl, &hmd, pc, game)?;
 
     loop {
         let status = hmd.update_status()?;

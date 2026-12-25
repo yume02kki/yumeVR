@@ -18,6 +18,9 @@
     <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false" />
     <uses-permission android:name="com.oculus.permission.RENDER_MODEL" />
 
+    <!-- Talking to the PC over Wi-Fi. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- The OpenXR loader needs these to find the Quest's own OpenXR runtime. -->
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />

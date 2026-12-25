@@ -1,10 +1,14 @@
 //! What floats in your room: the menu's window, your controllers, and a ray from each.
 
 use crate::controller_view::ControllerView;
+use crate::decoder::Decoder;
 use crate::eye_screen::Camera;
+use crate::game_picture::GamePicture;
 use crate::hmd::{Frame, Hmd, place_of};
-use crate::menu::Menu;
+use crate::menu::{Menu, Wish};
 use crate::model::ModelPainter;
+use crate::movement::movement_for_the_pc;
+use crate::pc::{Pc, PcStatus};
 use crate::ray::{Ray, RayPainter};
 use crate::window::Window;
 use glam::Mat4;
@@ -12,6 +16,10 @@ use glow::HasContext;
 use std::error::Error;
 
 pub struct Scene {
+    pc: Pc,
+    /// None on an HMD whose video chip would not start. The menu still works then.
+    decoder: Option<Decoder>,
+    pub game: GamePicture,
     menu: Menu,
     pub window: Window,
     controllers: [ControllerView; 2],
@@ -23,9 +31,19 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new(gl: &glow::Context, hmd: &Hmd) -> Result<Scene, Box<dyn Error>> {
+    pub fn new(
+        gl: &glow::Context,
+        hmd: &Hmd,
+        pc: Pc,
+        game: GamePicture,
+    ) -> Result<Scene, Box<dyn Error>> {
         let menu = Menu::new();
         Ok(Scene {
+            pc,
+            decoder: Decoder::new()
+                .inspect_err(|error| eprintln!("can't start the video chip: {error}"))
+                .ok(),
+            game,
             window: Window::new(gl, &hmd.session, menu.svg())?,
             menu,
             controllers: [ControllerView::new(), ControllerView::new()],
@@ -45,7 +63,10 @@ impl Scene {
         if self.menu.update_menu_button(frame.menu_button_is_held) {
             self.window.open_again();
         }
-        self.menu.play_the_pc();
+        self.talk_to_the_pc(hmd, frame);
+        if let Err(error) = self.show_the_game(gl) {
+            eprintln!("can't show the game: {error}");
+        }
         let head = place_of(frame.eyes[0].pose);
         self.window
             .open_or_close(self.menu.is_open(), head, frame.seconds);
@@ -70,7 +91,12 @@ impl Scene {
             if pointer.trigger_just_pulled
                 && let Some(button) = self.window.button_at(hit.spot)
             {
-                self.menu.press(&button.name);
+                match self.menu.press(&button.name) {
+                    Some(Wish::Connect) => self.pc.connect(),
+                    Some(Wish::ConnectToAnotherPc) => self.pc.connect_to_another_pc(),
+                    Some(Wish::Leave) => self.pc.leave(),
+                    None => {}
+                }
             }
             hits.push(hit);
         }
@@ -78,6 +104,43 @@ impl Scene {
         self.window.show(gl, self.menu.svg())?;
         self.window.paint(gl, &hits, frame.seconds)?;
         Ok(())
+    }
+
+    fn talk_to_the_pc(&mut self, hmd: &Hmd, frame: &Frame) {
+        let movement = movement_for_the_pc(frame, self.menu.is_open());
+        if let Err(error) = self.pc.step(&movement) {
+            eprintln!("can't talk to the PC: {error:?}");
+        }
+        for vibration in self.pc.take_vibrations() {
+            if let Err(error) = hmd.buzz(&vibration) {
+                eprintln!("can't buzz a controller: {error}");
+            }
+        }
+        self.menu.show_the_pc(self.pc.status(), self.pc.numbers());
+    }
+
+    fn show_the_game(&mut self, gl: &glow::Context) -> Result<(), Box<dyn Error>> {
+        let frames = self.pc.take_video_frames();
+        if self.pc.status() != PcStatus::Connected {
+            self.game.clear();
+            return Ok(());
+        }
+        let Some(decoder) = &mut self.decoder else {
+            return Ok(());
+        };
+        for (counter, frame) in &frames {
+            decoder.add(*counter, frame)?;
+        }
+        if let Some(picture) = decoder.newest_picture()? {
+            self.pc.a_picture_is_shown(picture.head);
+            self.game.show(gl, picture)?;
+        }
+        Ok(())
+    }
+
+    /// In a game the PC draws your hands, so ours would only be in the way.
+    pub fn shows_controllers(&self) -> bool {
+        self.menu.is_open() || !self.game.is_showing()
     }
 
     /// The window is not drawn here. OpenXR shows its picture behind this one.

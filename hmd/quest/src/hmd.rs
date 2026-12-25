@@ -9,6 +9,8 @@ use android_activity::AndroidApp;
 use glam::{Mat4, Quat, Vec3};
 use openxr as xr;
 use std::error::Error;
+use yume_common::ControllerState;
+use yume_protocol::Vibration;
 
 /// Left and right, like the hands of a Pointer.
 const MODELS: [&str; 2] = ["/model_fb/controller/left", "/model_fb/controller/right"];
@@ -32,6 +34,10 @@ pub struct Frame {
     pub eyes: Vec<xr::View>,
     pub pointers: Vec<Pointer>,
     pub menu_button_is_held: bool,
+    /// Where your head will be. None while the HMD can't find itself in the room.
+    pub head: Option<xr::Posef>,
+    /// What a game reads from each controller. Left, then right.
+    pub inputs: [ControllerState; 2],
 }
 
 pub struct Hmd {
@@ -39,8 +45,12 @@ pub struct Hmd {
     /// None on an HMD that can't show the room. The menu then floats in the dark.
     room: Option<Room>,
     eye_screens: Vec<EyeScreen>,
+    eye_size: (u32, u32),
     controllers: Controllers,
     floor: xr::Space,
+    head: xr::Space,
+    /// What the HMD calls itself, such as "Meta Quest 3".
+    pub name: String,
     frame_waiter: xr::FrameWaiter,
     frame_stream: xr::FrameStream<xr::OpenGlEs>,
     pub session: xr::Session<xr::OpenGlEs>,
@@ -68,14 +78,21 @@ impl Hmd {
         // In STAGE space, height 0 is the real floor.
         let floor =
             session.create_reference_space(xr::ReferenceSpaceType::STAGE, xr::Posef::IDENTITY)?;
+        let head =
+            session.create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)?;
 
         let mut eye_screens = Vec::new();
+        let mut eye_size = (0, 0);
         for size in instance.enumerate_view_configuration_views(system, TWO_EYES)? {
+            eye_size = (
+                size.recommended_image_rect_width,
+                size.recommended_image_rect_height,
+            );
             eye_screens.push(EyeScreen::new(
                 &session,
                 &graphics.gl,
-                size.recommended_image_rect_width,
-                size.recommended_image_rect_height,
+                eye_size.0,
+                eye_size.1,
             )?);
         }
 
@@ -83,8 +100,11 @@ impl Hmd {
             status: HmdStatus::Waiting,
             room: show_room(&instance, &session),
             eye_screens,
+            eye_size,
             controllers: Controllers::new(&instance, &session)?,
             floor,
+            head,
+            name: instance.system_properties(system)?.system_name,
             frame_waiter,
             frame_stream,
             session,
@@ -137,7 +157,18 @@ impl Hmd {
                 .controllers
                 .pointers(&self.session, &self.floor, display_time)?,
             menu_button_is_held: self.controllers.menu_button_is_held(&self.session)?,
+            head: self.find_head(display_time)?,
+            inputs: self.controllers.inputs(&self.session)?,
         })
+    }
+
+    /// How many pixels the HMD wants for one eye.
+    pub fn eye_size(&self) -> (u32, u32) {
+        self.eye_size
+    }
+
+    pub fn buzz(&self, vibration: &Vibration) -> xr::Result<()> {
+        self.controllers.buzz(&self.session, vibration)
     }
 
     pub fn finish_frame(
@@ -153,25 +184,37 @@ impl Hmd {
         }
 
         let mut pictures = Vec::new();
-        for (screen, eye) in self.eye_screens.iter_mut().zip(&frame.eyes) {
-            screen.draw(gl, scene, eye)?;
-            pictures.push(screen.picture(eye));
+        if scene.shows_controllers() {
+            for (screen, eye) in self.eye_screens.iter_mut().zip(&frame.eyes) {
+                screen.draw(gl, scene, eye)?;
+                pictures.push(screen.picture(eye));
+            }
         }
         let window = scene.window.layer(&self.floor);
         let controllers = xr::CompositionLayerProjection::new()
             .layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
             .space(&self.floor)
             .views(&pictures);
+        let game_eyes = scene.game.eyes();
+        let game = game_eyes.as_ref().map(|eyes| {
+            xr::CompositionLayerProjection::new()
+                .space(&self.floor)
+                .views(eyes)
+        });
 
-        // From back to front.
+        // From back to front. The game hides the room, so only one of the two is shown.
         let mut layers: Vec<&xr::CompositionLayerBase<xr::OpenGlEs>> = Vec::new();
-        if let Some(room) = &self.room {
-            layers.push(room.layer());
+        match (&game, &self.room) {
+            (Some(game), _) => layers.push(game),
+            (None, Some(room)) => layers.push(room.layer()),
+            (None, None) => {}
         }
         if let Some(window) = &window {
             layers.push(window);
         }
-        layers.push(&controllers);
+        if !pictures.is_empty() {
+            layers.push(&controllers);
+        }
         self.frame_stream
             .end(frame.display_time, NOTHING_SHINES_THROUGH, &layers)
     }
@@ -196,6 +239,16 @@ impl Hmd {
             return Ok(None);
         }
         self.session.load_render_model_fb(model.model_key).map(Some)
+    }
+
+    fn find_head(&self, display_time: xr::Time) -> xr::Result<Option<xr::Posef>> {
+        let location = self.head.locate(&self.floor, display_time)?;
+        let known =
+            xr::SpaceLocationFlags::ORIENTATION_VALID | xr::SpaceLocationFlags::POSITION_VALID;
+        Ok(location
+            .location_flags
+            .contains(known)
+            .then_some(location.pose))
     }
 
     /// Where each eye will be when the frame shows. Empty while the HMD can't find itself in the room.
