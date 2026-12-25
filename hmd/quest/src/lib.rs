@@ -22,6 +22,7 @@ mod room;
 mod scene;
 mod shader;
 mod sound;
+mod wifi;
 mod window;
 mod window_painter;
 
@@ -46,6 +47,12 @@ fn android_main(app: AndroidApp) {
 }
 
 fn run(app: &AndroidApp) -> Result<(), Box<dyn Error>> {
+    // Kept until the app closes. Without it the app still runs, with a worse picture.
+    let awake_wifi = wifi::keep_the_wifi_awake(app);
+    match &awake_wifi {
+        Ok(_) => println!("the Wi-Fi is kept awake"),
+        Err(error) => println!("the Wi-Fi may nap between packets: {error}"),
+    }
     let graphics = Graphics::new()?;
     let mut hmd = Hmd::connect(app, &graphics)?;
     let private_folder = app

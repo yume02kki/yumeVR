@@ -21,6 +21,9 @@
     <!-- Talking to the PC over Wi-Fi. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Keeping the Wi-Fi awake, so video packets are not held back. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Sending the mic's sound to the PC. Everything else works without it. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 

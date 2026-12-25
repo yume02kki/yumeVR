@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 android-activity = { version = "0.6", features = ["native-activity"] }
 basisu = "0.1.1"
 glam = "0.34"
+jni = "0.22"
 glow = "0.18"
 gltf = { version = "1.4.1", default-features = false, features = ["allow_empty_texture", "extensions", "utils"] }
 ndk = { version = "0.9", features = ["media", "audio", "api-level-28"] }

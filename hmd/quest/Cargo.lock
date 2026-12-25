@@ -1594,6 +1594,7 @@ dependencies = [
  "glam",
  "glow",
  "gltf",
+ "jni",
  "khronos-egl",
  "ndk",
  "openxr",
