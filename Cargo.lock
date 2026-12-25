@@ -810,6 +810,13 @@ name = "yume-common"
 version = "0.1.0"
 
 [[package]]
+name = "yume-ipc"
+version = "0.1.0"
+dependencies = [
+ "yume-common",
+]
+
+[[package]]
 name = "yume-mock"
 version = "0.1.0"
 dependencies = [
@@ -840,6 +847,7 @@ name = "yume-server"
 version = "0.1.0"
 dependencies = [
  "yume-common",
+ "yume-ipc",
  "yume-net",
  "yume-protocol",
  "yume-video",

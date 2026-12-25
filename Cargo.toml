@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["shared/common", "shared/protocol", "shared/net", "shared/video", "pc/server", "hmd/mock"]
+members = ["shared/common", "shared/protocol", "shared/net", "shared/video", "pc/server", "pc/ipc", "hmd/mock"]
 
 [profile.dev]
 opt-level = 1
