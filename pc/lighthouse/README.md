@@ -20,8 +20,8 @@ That is the tracker's serial number, then `x y z` in metres, then its rotation a
 `x y z w`. x is right, y is up and -z is forward, as everywhere in yumeVR. libsurvive counts z as
 up, so the program turns the axes.
 
-The positions are measured from the base stations, not from the Quest's floor. Lining the two up
-is the next step and is not built (#36).
+The positions are measured from the base stations, not from the Quest's floor. The plugin
+`plugins/space-calibrator` lines the two up.
 
 ## Build
 
@@ -69,6 +69,14 @@ The libsurvive from October 2026 crashes at the start of `--simulator`, in
 `survive_kalman_lighthouse_ootx`, because that function gets no tracker to work on. Adding
 `if (tracker == 0) return;` as its first line gets past it. This only matters for the simulator.
 
+## Tried so far
+
+Three Vive Tracker 2018 plugged in with USB cables, on Arch with the udev rules from libsurvive's
+README: libsurvive finds all three and reads their settings in a second. No position came out in a
+minute, and libsurvive saw no light from a base station at all, so the base stations were most
+likely asleep. They sleep when SteamVR closes, if SteamVR's power management is on. A position
+needs base stations that are on and in view.
+
 ## Not tried
 
-Real trackers. This was written on a PC with none, and has only run with the simulator.
+Trackers that give positions, and trackers over their dongles.

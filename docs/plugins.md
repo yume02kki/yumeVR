@@ -2,7 +2,8 @@
 
 A plugin is a small program that reads where the HMD, the controllers and the trackers are, and
 says how to move them before games see them. A playspace mover and a space calibrator are both
-plugins of this kind. `plugins/playspace-mover` is a full example in about 110 lines.
+plugins of this kind. `plugins/playspace-mover` is a full example in about 110 lines, and
+`plugins/space-calibrator` is a bigger one.
 
 A plugin can be written in any language. yumeVR starts it, writes lines of text to its standard
 input and reads lines of text from its standard output. It needs no library.
@@ -54,14 +55,17 @@ After every `frame` the plugin writes any of these lines, and then `done`:
 | `space x y z qx qy qz qw` | Moves the whole play space: every device is turned by the rotation, then moved by `x y z`. |
 | `device NAME x y z qx qy qz qw` | Does the same to one device. NAME is `left`, `right`, `waist`, `left_foot` or `right_foot`. |
 | `page` | Starts a new page for the menu in VR, and forgets the old one. |
-| `line TEXT` | Adds a line of text to the page. Only the first is shown so far. |
-| `button TEXT` | Adds a button to the page, two at most. |
+| `line TEXT` | Adds a line of text to the page, four at most. |
+| `button TEXT` | Adds a button to the page, six at most. |
 | `done` | Ends the answer. |
 
 - No change is `0 0 0 0 0 0 1`.
 - What a plugin said stays in force until it says something else. It does not have to repeat it.
 - The head cannot be moved alone, only with the whole space, because the HMD needs the head's real
   position to keep the picture steady.
+- A plugin with one or two buttons shows them in its row of the Plugins page, with its first
+  line. A plugin with more gets an **Open** button there and a page of its own, with all its
+  lines and buttons.
 - Lines that make no sense are skipped: wrong count of numbers, a number that is not finite, a
   rotation that is not one long, an unknown device.
 - Write a newline after every line and flush the output after `done`.
@@ -97,6 +101,4 @@ done first.
 
 ## Not built yet
 
-- A space calibrator. The lines above are enough for one. The server can now read Vive trackers
-  (`pc/lighthouse`), but only with pretend ones so far (#36).
-- More than three plugins, or more than one line of text, in the menu in VR.
+- More than three plugins in the menu in VR.

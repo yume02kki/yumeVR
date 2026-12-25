@@ -563,13 +563,17 @@ pub fn plugins(ui: &Ui, shown: &Shown) -> Wish {
 }
 
 pub fn pair_tracker(ui: &Ui) -> Wish {
-    heading(ui, "Pair a tracker", "Vive trackers are not supported yet.");
+    heading(
+        ui,
+        "Pair a tracker",
+        "Trackers that are on show up by themselves.",
+    );
     let top = bar_bottom() + CONTENT_FROM_BAR;
-    row(ui, top, "No tracker dongle found");
+    row(ui, top, "Pairing a new tracker is not built");
     text_in_the_middle(
         ui,
         pos2(middle(), top + ROW_HEIGHT + 18.0),
-        "yumeVR can't talk to dongles or base stations yet.",
+        "Pair it to its dongle with SteamVR once. yumeVR reads it after that.",
         look::regular(12.0),
         look::TEXT_CAPTION,
     );

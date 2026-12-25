@@ -3712,6 +3712,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yume-space-calibrator"
+version = "0.1.0"
+
+[[package]]
 name = "yume-trackers"
 version = "0.1.0"
 dependencies = [

@@ -3,7 +3,11 @@ use crate::look;
 use crate::words::{Fonts, Style, Weight};
 
 pub const MOST_PLUGINS_SHOWN: usize = 3;
-pub const MOST_BUTTONS_OF_A_PLUGIN: usize = 2;
+/// A plugin with more buttons than this gets a page of its own, opened from its row.
+pub const MOST_BUTTONS_IN_A_ROW: usize = 2;
+pub const MOST_BUTTONS_OF_A_PLUGIN: usize = 6;
+const BUTTONS_ACROSS_A_PLUGIN_PAGE: usize = 3;
+const MOST_LINES_OF_A_PLUGIN: usize = 4;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TITLE_MIDDLE: f32 = 190.0;
@@ -12,6 +16,10 @@ const CONTENT_TOP: f32 = 290.0;
 const FIRST_BUTTONS_TOP: f32 = 470.0;
 const SECOND_BUTTONS_TOP: f32 = 566.0;
 const BACK_TOP: f32 = 620.0;
+const PLUGIN_LINES_TOP: f32 = 296.0;
+const PLUGIN_LINE_STEP: f32 = 32.0;
+const PLUGIN_BUTTONS_TOP: f32 = 404.0;
+const PLUGIN_BUTTONS_STEP: f32 = 92.0;
 const PLUGIN_ROW_WIDTH: f32 = 860.0;
 const PLUGIN_ROW_HEIGHT: f32 = 92.0;
 const PLUGIN_BUTTON_WIDTH: f32 = 170.0;
@@ -22,6 +30,8 @@ const PLUGIN_BUTTON_GAP: f32 = 12.0;
 pub enum Page {
     Home,
     Plugins,
+    /// One plugin's own page. The number counts the plugins from 0.
+    Plugin(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +42,7 @@ pub enum Press {
     QuitTheGame,
     ShowPlugins,
     ShowHome,
+    ShowPlugin(usize),
     Plugin { plugin: usize, button: usize },
 }
 
@@ -155,8 +166,13 @@ fn plugin_buttons(facts: &Facts) -> Vec<Button> {
     for (plugin, page) in facts.plugins.iter().take(MOST_PLUGINS_SHOWN).enumerate() {
         let row = plugin_row(plugin);
         let mut right = row.left + row.width - look::ROW_INSET;
-        let shown = page.buttons.iter().take(MOST_BUTTONS_OF_A_PLUGIN);
-        for (button, words) in shown.enumerate().rev() {
+        let open_its_page = [String::from("Open")];
+        let has_its_own_page = page.buttons.len() > MOST_BUTTONS_IN_A_ROW;
+        let shown = match has_its_own_page {
+            true => &open_its_page[..],
+            false => &page.buttons[..],
+        };
+        for (button, words) in shown.iter().enumerate().rev() {
             let area = Area {
                 left: right - PLUGIN_BUTTON_WIDTH,
                 top: row.middle_y() - PLUGIN_BUTTON_HEIGHT / 2.0,
@@ -167,7 +183,10 @@ fn plugin_buttons(facts: &Facts) -> Vec<Button> {
             buttons.push(Button {
                 area,
                 words: words.clone(),
-                press: Press::Plugin { plugin, button },
+                press: match has_its_own_page {
+                    true => Press::ShowPlugin(plugin),
+                    false => Press::Plugin { plugin, button },
+                },
                 kind: Kind::Small,
             });
         }
@@ -179,10 +198,33 @@ fn plugin_buttons(facts: &Facts) -> Vec<Button> {
     buttons
 }
 
+fn buttons_of_one_plugin(plugin: usize, facts: &Facts) -> Vec<Button> {
+    let mut buttons = Vec::new();
+    if let Some(page) = facts.plugins.get(plugin) {
+        let shown = &page.buttons[..page.buttons.len().min(MOST_BUTTONS_OF_A_PLUGIN)];
+        for (row, words) in shown.chunks(BUTTONS_ACROSS_A_PLUGIN_PAGE).enumerate() {
+            let top = PLUGIN_BUTTONS_TOP + row as f32 * PLUGIN_BUTTONS_STEP;
+            let mut wanted = Vec::new();
+            for (place, words) in words.iter().enumerate() {
+                let button = row * BUTTONS_ACROSS_A_PLUGIN_PAGE + place;
+                let press = Press::Plugin { plugin, button };
+                wanted.push((Kind::Quiet, words.as_str(), press));
+            }
+            buttons.extend(row_of_buttons(top, wanted));
+        }
+    }
+    buttons.extend(row_of_buttons(
+        BACK_TOP,
+        vec![(Kind::Alone, "Back", Press::ShowPlugins)],
+    ));
+    buttons
+}
+
 pub fn buttons(page: Page, facts: &Facts) -> Vec<Button> {
     match page {
         Page::Home => home_buttons(facts),
         Page::Plugins => plugin_buttons(facts),
+        Page::Plugin(plugin) => buttons_of_one_plugin(plugin, facts),
     }
 }
 
@@ -313,6 +355,26 @@ fn draw_plugin_rows(canvas: &mut Canvas, fonts: &Fonts, facts: &Facts) {
     }
 }
 
+fn draw_one_plugin(canvas: &mut Canvas, fonts: &Fonts, plugin: usize, facts: &Facts) {
+    let Some(page) = facts.plugins.get(plugin) else {
+        draw_heading(
+            canvas,
+            fonts,
+            "Plugin",
+            "This plugin is not running any more.",
+        );
+        return;
+    };
+    let first_line = page.lines.first().map(String::as_str).unwrap_or("");
+    draw_heading(canvas, fonts, &page.name, first_line);
+    let more_lines = page.lines.iter().take(MOST_LINES_OF_A_PLUGIN).skip(1);
+    let line_style = style(Weight::Regular, 22.0, look::TEXT_CAPTION);
+    for (place, line) in more_lines.enumerate() {
+        let middle_y = PLUGIN_LINES_TOP + place as f32 * PLUGIN_LINE_STEP;
+        fonts.draw_in_the_middle(canvas, line, line_style, panel().middle_x(), middle_y);
+    }
+}
+
 pub fn draw(canvas: &mut Canvas, fonts: &Fonts, page: Page, facts: &Facts, pointed: Option<usize>) {
     draw_window(canvas, fonts, facts);
     match page {
@@ -332,6 +394,7 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, page: Page, facts: &Facts, point
             draw_heading(canvas, fonts, "Plugins", line);
             draw_plugin_rows(canvas, fonts, facts);
         }
+        Page::Plugin(plugin) => draw_one_plugin(canvas, fonts, plugin, facts),
     }
     for (place, button) in buttons(page, facts).iter().enumerate() {
         draw_button(canvas, fonts, button, pointed == Some(place));
@@ -346,6 +409,39 @@ mod tests {
     fn presses(page: Page, facts: &Facts) -> Vec<Press> {
         let buttons = buttons(page, facts);
         buttons.into_iter().map(|button| button.press).collect()
+    }
+
+    fn plugin_with_many_buttons() -> PluginPage {
+        let mut buttons = Vec::new();
+        for number in 0..MOST_BUTTONS_OF_A_PLUGIN + 1 {
+            buttons.push(format!("Button {number}"));
+        }
+        PluginPage {
+            name: String::from("Calibrator"),
+            lines: vec![String::from("Hold them together"), String::from("Ready")],
+            buttons,
+        }
+    }
+
+    #[test]
+    fn a_plugin_with_many_buttons_is_opened_from_its_row() {
+        let mut facts = facts_with_a_plugin();
+        facts.plugins.push(plugin_with_many_buttons());
+
+        let in_the_list = presses(Page::Plugins, &facts);
+        let on_its_page = presses(Page::Plugin(1), &facts);
+
+        assert!(in_the_list.contains(&Press::ShowPlugin(1)));
+        assert!(!in_the_list.contains(&Press::ShowPlugin(0)));
+        assert_eq!(on_its_page.len(), MOST_BUTTONS_OF_A_PLUGIN + 1);
+        assert_eq!(
+            on_its_page[4],
+            Press::Plugin {
+                plugin: 1,
+                button: 4
+            }
+        );
+        assert_eq!(on_its_page.last(), Some(&Press::ShowPlugins));
     }
 
     fn facts_with_a_plugin() -> Facts {
@@ -373,7 +469,8 @@ mod tests {
     fn every_button_is_inside_the_panel_and_none_overlap() {
         let mut facts = facts_with_a_plugin();
         facts.a_game_is_running = true;
-        for page in [Page::Home, Page::Plugins] {
+        facts.plugins.push(plugin_with_many_buttons());
+        for page in [Page::Home, Page::Plugins, Page::Plugin(1)] {
             let buttons = buttons(page, &facts);
             for (place, button) in buttons.iter().enumerate() {
                 let area = button.area;

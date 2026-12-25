@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["shared/common", "shared/protocol", "shared/net", "shared/video", "shared/audio",
-    "shared/pairing", "pc/server", "pc/ipc", "pc/runtime", "pc/compositor", "pc/app", "pc/trackers", "pc/overlay", "pc/plugins", "plugins/playspace-mover", "hmd/mock"]
+    "shared/pairing", "pc/server", "pc/ipc", "pc/runtime", "pc/compositor", "pc/app", "pc/trackers", "pc/overlay", "pc/plugins", "plugins/playspace-mover",
+    "plugins/space-calibrator", "hmd/mock"]
 
 [profile.dev]
 opt-level = 1

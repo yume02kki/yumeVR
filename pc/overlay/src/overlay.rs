@@ -171,6 +171,12 @@ impl Overlay {
         presses
     }
 
+    pub fn show_plugin(&mut self, plugin: usize) {
+        self.page = Page::Plugin(plugin);
+        self.pointed = self.button_under_the_pointer();
+        self.draw();
+    }
+
     pub fn show_plugins(&mut self) {
         self.page = Page::Plugins;
         self.pointed = self.button_under_the_pointer();
@@ -194,6 +200,7 @@ impl Overlay {
         match press {
             Press::BackToTheGame => self.close(),
             Press::ShowPlugins => self.page = Page::Plugins,
+            Press::ShowPlugin(plugin) => self.page = Page::Plugin(plugin),
             Press::ShowHome => self.page = Page::Home,
             Press::QuitTheGame => {
                 self.close();

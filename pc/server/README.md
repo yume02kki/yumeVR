@@ -66,9 +66,9 @@ never paired still connects, unsealed. The window's menu has the same switch and
 `pretend-trackers` gives games three pretend trackers that hang under the head: waist, left foot
 and right foot. It is for testing a game's full body tracking without hardware.
 
-`vive-trackers` reads real Vive trackers through the program `yume-lighthouse`. It has only run
-with pretend trackers so far, and the trackers are not yet lined up with the Quest's floor. See
-`pc/lighthouse/README.md`.
+`vive-trackers` reads real Vive trackers through the program `yume-lighthouse`. The window does
+this without being asked. The plugin `plugins/space-calibrator` lines them up with the Quest's
+floor. See `pc/lighthouse/README.md` for what has been tried with real trackers.
 
 ## The menu in VR
 

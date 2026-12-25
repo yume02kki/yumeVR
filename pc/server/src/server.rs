@@ -285,7 +285,10 @@ impl Server {
                 Press::Plugin { plugin, button } => {
                     self.plugins.press(plugin, button, now.as_nanos());
                 }
-                Press::BackToTheGame | Press::ShowPlugins | Press::ShowHome => {}
+                Press::BackToTheGame
+                | Press::ShowPlugins
+                | Press::ShowPlugin(_)
+                | Press::ShowHome => {}
             }
         }
     }

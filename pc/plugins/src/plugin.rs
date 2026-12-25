@@ -5,7 +5,7 @@ use yume_common::Pose;
 
 pub const SILENCE_LIMIT_NANOS: u64 = 1_000_000_000;
 pub const MOST_LINES: usize = 4;
-pub const MOST_BUTTONS: usize = 2;
+pub const MOST_BUTTONS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginState {

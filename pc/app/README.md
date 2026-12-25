@@ -8,6 +8,8 @@ yume-app [software] [pretend-trackers]
 
 `software` means the same as for `yume-server`: encode on the processor. Use it with `yume-mock`.
 `pretend-trackers` also means the same: three pretend body trackers, shown next to the controllers.
+Without it the window reads real Vive trackers, if the program `yume-lighthouse` is next to it
+(`pc/lighthouse/README.md`).
 
 - **Connect your HMD** shows while no HMD is connected, with this PC's address in case the HMD
   does not list this PC.
