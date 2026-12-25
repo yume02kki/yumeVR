@@ -3,7 +3,7 @@ use crate::bindings::{
     Binding, Source, Suggestion, choose_profile, parse_binding, readable_name, side_of,
     tracker_poses_in,
 };
-use crate::frames::{Begun, FrameTiming, Frames};
+use crate::frames::{Begun, FrameTiming, Frames, REFRESH_RATE};
 use crate::input::{Inputs, Value};
 use crate::log::log;
 use crate::paths::Paths;
@@ -26,9 +26,24 @@ use yume_ipc::{
 
 pub const RUNTIME_NAME: &str = "yumeVR";
 pub const RUNTIME_VERSION: xr::Version = xr::Version::new(0, 1, 0);
-pub const API_VERSION: xr::Version = xr::Version::new(1, 0, 34);
+pub const API_VERSION: xr::Version = xr::Version::new(1, 1, 58);
+pub const OLDEST_API_VERSION: xr::Version = xr::Version::new(1, 0, 0);
 pub const VULKAN_EXTENSION: &str = "XR_KHR_vulkan_enable";
 pub const VULKAN_EXTENSION_2: &str = "XR_KHR_vulkan_enable2";
+pub const REFRESH_RATE_EXTENSION: &str = "XR_FB_display_refresh_rate";
+pub const EXTENSIONS: [(&str, u32); 4] = [
+    (VULKAN_EXTENSION, xr::KHR_vulkan_enable_SPEC_VERSION),
+    (VULKAN_EXTENSION_2, xr::KHR_vulkan_enable2_SPEC_VERSION),
+    (
+        TRACKER_EXTENSION,
+        xr::HTCX_vive_tracker_interaction_SPEC_VERSION,
+    ),
+    (
+        REFRESH_RATE_EXTENSION,
+        xr::FB_display_refresh_rate_SPEC_VERSION,
+    ),
+];
+pub const REFRESH_RATES: [f32; 1] = [REFRESH_RATE as f32];
 pub const HMD_SYSTEM: u64 = 1;
 pub const EYE_COUNT: usize = 2;
 pub const EYE_WIDTH: u32 = 1832;
@@ -37,8 +52,12 @@ pub const SYSTEM_NAME: &str = "yumeVR HMD";
 pub const MAX_SWAPCHAIN_WIDTH: u32 = EYE_WIDTH * 2;
 pub const MAX_SWAPCHAIN_HEIGHT: u32 = EYE_HEIGHT;
 pub const MAX_LAYERS: u32 = 16;
-pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 2] =
-    [xr::ReferenceSpaceType::VIEW, xr::ReferenceSpaceType::LOCAL];
+pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 4] = [
+    xr::ReferenceSpaceType::VIEW,
+    xr::ReferenceSpaceType::LOCAL,
+    xr::ReferenceSpaceType::STAGE,
+    xr::ReferenceSpaceType::LOCAL_FLOOR,
+];
 
 pub use yume_common::{EYE_DISTANCE, HALF_FIELD_OF_VIEW};
 
@@ -305,8 +324,8 @@ impl Runtime {
             return Err(xr::Result::ERROR_API_VERSION_UNSUPPORTED);
         }
         for extension in extensions {
-            let built = [VULKAN_EXTENSION, VULKAN_EXTENSION_2, TRACKER_EXTENSION];
-            if !built.contains(&extension.as_str()) {
+            let is_built = EXTENSIONS.iter().any(|(name, _)| name == extension);
+            if !is_built {
                 log(&format!(
                     "the game asked for {extension}, which is not built"
                 ));
@@ -622,6 +641,26 @@ impl Runtime {
 
     pub fn check_session(&mut self, session: u64) -> Result<(), xr::Result> {
         self.only_instance()?.session(session)?;
+        Ok(())
+    }
+
+    pub fn play_area_size(
+        &mut self,
+        session: u64,
+        kind: xr::ReferenceSpaceType,
+    ) -> Result<Option<xr::Extent2Df>, xr::Result> {
+        self.check_session(session)?;
+        if !REFERENCE_SPACES.contains(&kind) {
+            return Err(xr::Result::ERROR_REFERENCE_SPACE_UNSUPPORTED);
+        }
+        Ok(None)
+    }
+
+    pub fn request_refresh_rate(&mut self, session: u64, rate: f32) -> Result<(), xr::Result> {
+        self.check_session(session)?;
+        if rate != 0.0 && !REFRESH_RATES.contains(&rate) {
+            return Err(xr::Result::ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB);
+        }
         Ok(())
     }
 
@@ -1198,11 +1237,28 @@ mod tests {
     }
 
     #[test]
+    fn a_game_built_for_openxr_1_0_or_1_1_is_accepted() {
+        for version in [xr::Version::new(1, 0, 0), xr::Version::new(1, 1, 0)] {
+            let mut runtime = runtime_without_a_server();
+
+            assert!(runtime.create_instance(version, &[]).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_game_may_ask_for_the_refresh_rate_extension() {
+        let mut runtime = runtime_without_a_server();
+        let extensions = vec![String::from(REFRESH_RATE_EXTENSION)];
+
+        assert!(runtime.create_instance(API_VERSION, &extensions).is_ok());
+    }
+
+    #[test]
     fn a_game_built_for_a_newer_openxr_is_refused() {
         let mut runtime = runtime_without_a_server();
 
         assert_eq!(
-            runtime.create_instance(xr::Version::new(1, 1, 0), &[]),
+            runtime.create_instance(xr::Version::new(1, 2, 0), &[]),
             Err(xr::Result::ERROR_API_VERSION_UNSUPPORTED)
         );
         assert_eq!(
@@ -1366,9 +1422,63 @@ mod tests {
         with_a_server(|runtime| {
             let (_, session) = open_session(runtime);
 
+            let unbounded = xr::ReferenceSpaceType::UNBOUNDED_MSFT;
             assert_eq!(
-                runtime.create_reference_space(session, xr::ReferenceSpaceType::STAGE, NO_OFFSET),
+                runtime.create_reference_space(session, unbounded, NO_OFFSET),
                 Err(xr::Result::ERROR_REFERENCE_SPACE_UNSUPPORTED)
+            );
+            assert_eq!(
+                runtime.play_area_size(session, unbounded),
+                Err(xr::Result::ERROR_REFERENCE_SPACE_UNSUPPORTED)
+            );
+        });
+    }
+
+    #[test]
+    fn the_stage_starts_on_the_floor_where_positions_are_measured_from() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let stage = xr::ReferenceSpaceType::STAGE;
+            let floor = xr::ReferenceSpaceType::LOCAL_FLOOR;
+            let stage = runtime
+                .create_reference_space(session, stage, NO_OFFSET)
+                .unwrap();
+            let floor = runtime
+                .create_reference_space(session, floor, NO_OFFSET)
+                .unwrap();
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+
+            let stage_in_local = runtime.locate_space(stage, local).unwrap().unwrap();
+            let floor_in_local = runtime.locate_space(floor, local).unwrap().unwrap();
+
+            assert_eq!(stage_in_local.position.y, 0.0);
+            assert_eq!(floor_in_local.position.y, 0.0);
+        });
+    }
+
+    #[test]
+    fn no_play_area_size_is_known() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+
+            let size = runtime.play_area_size(session, xr::ReferenceSpaceType::STAGE);
+
+            assert_eq!(size, Ok(None));
+        });
+    }
+
+    #[test]
+    fn only_ninety_hertz_or_no_wish_can_be_asked_for() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+
+            assert_eq!(runtime.request_refresh_rate(session, 90.0), Ok(()));
+            assert_eq!(runtime.request_refresh_rate(session, 0.0), Ok(()));
+            assert_eq!(
+                runtime.request_refresh_rate(session, 120.0),
+                Err(xr::Result::ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB)
             );
         });
     }

@@ -5,15 +5,14 @@ use crate::frames::{Begun, FRAME_PERIOD_NANOS};
 use crate::graphics::Graphics;
 use crate::input::Value;
 use crate::log::log;
+use crate::names::{result_name, structure_type_name};
 use crate::runtime::{
-    API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
-    MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION,
-    Runtime, SYSTEM_NAME, Synced, VULKAN_EXTENSION, VULKAN_EXTENSION_2,
+    API_VERSION, EXTENSIONS, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
+    MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, OLDEST_API_VERSION, REFERENCE_SPACES, REFRESH_RATES,
+    RUNTIME_NAME, RUNTIME_VERSION, Runtime, SYSTEM_NAME, Synced,
 };
 use crate::swapchains::{FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
-use crate::trackers::TRACKER_EXTENSION;
-use crate::unsupported::{Stub, stub_for};
 use crate::vulkan_setup;
 use ash::vk;
 use ash::vk::Handle as _;
@@ -103,7 +102,7 @@ fn loader_speaks_our_version(loader_info: &xr::NegotiateLoaderInfo) -> bool {
         && loader_info.min_interface_version <= LOADER_INTERFACE_VERSION
         && loader_info.max_interface_version >= LOADER_INTERFACE_VERSION
         && loader_info.min_api_version <= API_VERSION
-        && loader_info.max_api_version >= API_VERSION
+        && loader_info.max_api_version >= OLDEST_API_VERSION
 }
 
 fn is_a_runtime_request(runtime_request: &xr::NegotiateRuntimeRequest) -> bool {
@@ -134,10 +133,6 @@ unsafe extern "system" fn get_instance_proc_addr(
     }
     if let Some(address) = built_function(name) {
         *function = Some(unsafe { std::mem::transmute::<*const (), VoidFunction>(address) });
-        return xr::Result::SUCCESS;
-    }
-    if let Some(stub) = stub_for(name) {
-        *function = Some(unsafe { std::mem::transmute::<Stub, VoidFunction>(stub) });
         return xr::Result::SUCCESS;
     }
     xr::Result::ERROR_FUNCTION_UNSUPPORTED
@@ -181,6 +176,13 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrWaitSwapchainImage" => wait_swapchain_image as *const (),
         "xrReleaseSwapchainImage" => release_swapchain_image as *const (),
         "xrLocateSpace" => locate_space as *const (),
+        "xrLocateSpaces" => locate_spaces as *const (),
+        "xrResultToString" => result_to_string as *const (),
+        "xrStructureTypeToString" => structure_type_to_string as *const (),
+        "xrGetReferenceSpaceBoundsRect" => get_reference_space_bounds_rect as *const (),
+        "xrEnumerateDisplayRefreshRatesFB" => enumerate_refresh_rates as *const (),
+        "xrGetDisplayRefreshRateFB" => get_refresh_rate as *const (),
+        "xrRequestDisplayRefreshRateFB" => request_refresh_rate as *const (),
         "xrLocateViews" => locate_views as *const (),
         "xrPollEvent" => poll_event as *const (),
         "xrBeginSession" => begin_session as *const (),
@@ -262,18 +264,97 @@ unsafe extern "system" fn enumerate_instance_extension_properties(
     count_output: *mut u32,
     properties: *mut xr::ExtensionProperties,
 ) -> xr::Result {
-    let properties = match unsafe { output_slice(3, capacity, count_output, properties) } {
+    let offered = EXTENSIONS.len();
+    let properties = match unsafe { output_slice(offered, capacity, count_output, properties) } {
         Ok(Some(properties)) => properties,
         Ok(None) => return xr::Result::SUCCESS,
         Err(error) => return error,
     };
-    copy_into(&mut properties[0].extension_name, VULKAN_EXTENSION);
-    properties[0].extension_version = xr::KHR_vulkan_enable_SPEC_VERSION;
-    copy_into(&mut properties[1].extension_name, VULKAN_EXTENSION_2);
-    properties[1].extension_version = xr::KHR_vulkan_enable2_SPEC_VERSION;
-    copy_into(&mut properties[2].extension_name, TRACKER_EXTENSION);
-    properties[2].extension_version = xr::HTCX_vive_tracker_interaction_SPEC_VERSION;
+    for (property, (name, version)) in properties.iter_mut().zip(EXTENSIONS) {
+        copy_into(&mut property.extension_name, name);
+        property.extension_version = version;
+    }
     xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn result_to_string(
+    instance: xr::Instance,
+    value: xr::Result,
+    buffer: *mut c_char,
+) -> xr::Result {
+    unsafe { write_name(instance, &result_name(value), buffer) }
+}
+
+unsafe extern "system" fn structure_type_to_string(
+    instance: xr::Instance,
+    value: xr::StructureType,
+    buffer: *mut c_char,
+) -> xr::Result {
+    unsafe { write_name(instance, &structure_type_name(value), buffer) }
+}
+
+unsafe fn write_name(instance: xr::Instance, name: &str, buffer: *mut c_char) -> xr::Result {
+    if let Err(error) = runtime().check_instance(instance.into_raw()) {
+        return error;
+    }
+    if buffer.is_null() {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let buffer = unsafe { std::slice::from_raw_parts_mut(buffer, xr::MAX_RESULT_STRING_SIZE) };
+    copy_into(buffer, name);
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn get_reference_space_bounds_rect(
+    session: xr::Session,
+    kind: xr::ReferenceSpaceType,
+    bounds: *mut xr::Extent2Df,
+) -> xr::Result {
+    let Some(bounds) = (unsafe { bounds.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let nothing = xr::Extent2Df {
+        width: 0.0,
+        height: 0.0,
+    };
+    match runtime().play_area_size(session.into_raw(), kind) {
+        Ok(Some(size)) => {
+            *bounds = size;
+            xr::Result::SUCCESS
+        }
+        Ok(None) => {
+            *bounds = nothing;
+            xr::Result::SPACE_BOUNDS_UNAVAILABLE
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn enumerate_refresh_rates(
+    session: xr::Session,
+    capacity: u32,
+    count_output: *mut u32,
+    rates: *mut f32,
+) -> xr::Result {
+    if let Err(error) = runtime().check_session(session.into_raw()) {
+        return error;
+    }
+    unsafe { write_list(&REFRESH_RATES, capacity, count_output, rates) }
+}
+
+unsafe extern "system" fn get_refresh_rate(session: xr::Session, rate: *mut f32) -> xr::Result {
+    let Some(rate) = (unsafe { rate.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    if let Err(error) = runtime().check_session(session.into_raw()) {
+        return error;
+    }
+    *rate = REFRESH_RATES[0];
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn request_refresh_rate(session: xr::Session, rate: f32) -> xr::Result {
+    result_of(runtime().request_refresh_rate(session.into_raw(), rate))
 }
 
 unsafe extern "system" fn create_instance(
@@ -1463,6 +1544,19 @@ unsafe extern "system" fn release_swapchain_image(
     vulkan_result_of(given)
 }
 
+fn flags_and_pose(located: Option<xr::Posef>) -> (xr::SpaceLocationFlags, xr::Posef) {
+    match located {
+        Some(pose) => {
+            let everything = xr::SpaceLocationFlags::ORIENTATION_VALID
+                | xr::SpaceLocationFlags::POSITION_VALID
+                | xr::SpaceLocationFlags::ORIENTATION_TRACKED
+                | xr::SpaceLocationFlags::POSITION_TRACKED;
+            (everything, pose)
+        }
+        None => (xr::SpaceLocationFlags::EMPTY, xr::Posef::IDENTITY),
+    }
+}
+
 unsafe extern "system" fn locate_space(
     space: xr::Space,
     base_space: xr::Space,
@@ -1472,23 +1566,44 @@ unsafe extern "system" fn locate_space(
     let Some(location) = (unsafe { location.as_mut() }) else {
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
-    let located = runtime().locate_space(space.into_raw(), base_space.into_raw());
-    match located {
-        Ok(Some(pose)) => {
-            location.location_flags = xr::SpaceLocationFlags::ORIENTATION_VALID
-                | xr::SpaceLocationFlags::POSITION_VALID
-                | xr::SpaceLocationFlags::ORIENTATION_TRACKED
-                | xr::SpaceLocationFlags::POSITION_TRACKED;
-            location.pose = pose;
-            xr::Result::SUCCESS
-        }
-        Ok(None) => {
-            location.location_flags = xr::SpaceLocationFlags::EMPTY;
-            location.pose = xr::Posef::IDENTITY;
-            xr::Result::SUCCESS
-        }
-        Err(error) => error,
+    let located = match runtime().locate_space(space.into_raw(), base_space.into_raw()) {
+        Ok(located) => located,
+        Err(error) => return error,
+    };
+    (location.location_flags, location.pose) = flags_and_pose(located);
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn locate_spaces(
+    session: xr::Session,
+    locate_info: *const xr::SpacesLocateInfo,
+    locations: *mut xr::SpaceLocations,
+) -> xr::Result {
+    let Some(locate_info) = (unsafe { locate_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(locations) = (unsafe { locations.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    if let Err(error) = runtime().check_session(session.into_raw()) {
+        return error;
     }
+    let count = locate_info.space_count as usize;
+    let nothing_to_fill = locate_info.spaces.is_null() || locations.locations.is_null();
+    if count == 0 || nothing_to_fill || locations.location_count != locate_info.space_count {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    }
+    let spaces = unsafe { std::slice::from_raw_parts(locate_info.spaces, count) };
+    let filled = unsafe { std::slice::from_raw_parts_mut(locations.locations, count) };
+    let base = locate_info.base_space.into_raw();
+    for (space, location) in spaces.iter().zip(filled) {
+        let located = match runtime().locate_space(space.into_raw(), base) {
+            Ok(located) => located,
+            Err(error) => return error,
+        };
+        (location.location_flags, location.pose) = flags_and_pose(located);
+    }
+    xr::Result::SUCCESS
 }
 
 unsafe extern "system" fn locate_views(
@@ -1663,11 +1778,11 @@ mod tests {
             unsafe { enumerate_instance_extension_properties(null(), 0, &mut count, null_mut()) };
 
         assert_eq!(result, xr::Result::SUCCESS);
-        assert_eq!(count, 3);
+        assert_eq!(count, 4);
     }
 
     #[test]
-    fn both_vulkan_extensions_and_the_tracker_extension_are_offered() {
+    fn every_built_extension_is_offered() {
         let mut count = 0;
         let empty = xr::ExtensionProperties {
             ty: xr::StructureType::EXTENSION_PROPERTIES,
@@ -1675,19 +1790,47 @@ mod tests {
             extension_name: [0; xr::MAX_EXTENSION_NAME_SIZE],
             extension_version: 0,
         };
-        let mut properties = [empty, empty, empty];
+        let mut properties = [empty; 4];
 
         let result = unsafe {
-            enumerate_instance_extension_properties(null(), 3, &mut count, properties.as_mut_ptr())
+            enumerate_instance_extension_properties(null(), 4, &mut count, properties.as_mut_ptr())
         };
-        let third = unsafe { CStr::from_ptr(properties[2].extension_name.as_ptr()) };
-        assert_eq!(third.to_str().unwrap(), "XR_HTCX_vive_tracker_interaction");
 
-        let first = unsafe { CStr::from_ptr(properties[0].extension_name.as_ptr()) };
-        let second = unsafe { CStr::from_ptr(properties[1].extension_name.as_ptr()) };
+        let mut names = Vec::new();
+        for property in &properties {
+            names.push(read_from(&property.extension_name));
+        }
         assert_eq!(result, xr::Result::SUCCESS);
-        assert_eq!(first.to_str().unwrap(), "XR_KHR_vulkan_enable");
-        assert_eq!(second.to_str().unwrap(), "XR_KHR_vulkan_enable2");
+        assert_eq!(count, 4);
+        assert_eq!(
+            names,
+            [
+                "XR_KHR_vulkan_enable",
+                "XR_KHR_vulkan_enable2",
+                "XR_HTCX_vive_tracker_interaction",
+                "XR_FB_display_refresh_rate"
+            ]
+        );
+        assert_eq!(properties[3].extension_version, 1);
+    }
+
+    #[test]
+    fn a_loader_that_only_knows_openxr_1_0_is_still_answered() {
+        let mut old_loader = loader_info();
+        old_loader.max_api_version = xr::Version::new(1, 0, 4095);
+
+        assert!(loader_speaks_our_version(&old_loader));
+    }
+
+    #[test]
+    fn a_located_space_has_every_flag_and_a_lost_one_has_none() {
+        let (found, pose) = flags_and_pose(Some(xr::Posef::IDENTITY));
+        let (lost, _) = flags_and_pose(None);
+
+        assert!(found.contains(xr::SpaceLocationFlags::POSITION_TRACKED));
+        assert!(found.contains(xr::SpaceLocationFlags::ORIENTATION_VALID));
+        assert_eq!(pose.orientation.w, 1.0);
+        assert_eq!(lost, xr::SpaceLocationFlags::EMPTY);
     }
 
     #[test]

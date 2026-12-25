@@ -64,6 +64,7 @@ pub fn parse_binding(path: &str) -> Option<(Side, Source)> {
         "input/thumbstick/x" => Source::StickX,
         "input/thumbstick/y" => Source::StickY,
         "input/grip/pose" | "input/aim/pose" | "input/grip" | "input/aim" => Source::Pose,
+        "input/grip_surface/pose" | "input/grip_surface" => Source::Pose,
         "output/haptic" => Source::Vibration,
         _ => return None,
     };
