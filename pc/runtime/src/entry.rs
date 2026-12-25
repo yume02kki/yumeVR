@@ -24,7 +24,10 @@ use yume_ipc::default_socket_path;
 const LOADER_INTERFACE_VERSION: u32 = 1;
 const VULKAN_SUCCESS: i32 = 0;
 const VULKAN_INCOMPLETE: i32 = 5;
-const NO_VULKAN_EXTENSIONS: [c_char; 1] = [0];
+const VULKAN_INSTANCE_EXTENSIONS: &str =
+    "VK_KHR_get_physical_device_properties2 VK_KHR_external_memory_capabilities";
+const VULKAN_DEVICE_EXTENSIONS: &str = "VK_KHR_external_memory VK_KHR_external_memory_fd \
+     VK_KHR_get_memory_requirements2 VK_KHR_dedicated_allocation";
 
 static RUNTIME: LazyLock<Mutex<Runtime>> =
     LazyLock::new(|| Mutex::new(Runtime::new(default_socket_path())));
@@ -155,8 +158,8 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrEnumerateViewConfigurationViews" => enumerate_view_configuration_views as *const (),
         "xrEnumerateEnvironmentBlendModes" => enumerate_environment_blend_modes as *const (),
         "xrGetVulkanGraphicsRequirementsKHR" => get_vulkan_graphics_requirements as *const (),
-        "xrGetVulkanInstanceExtensionsKHR" => get_vulkan_extensions as *const (),
-        "xrGetVulkanDeviceExtensionsKHR" => get_vulkan_extensions as *const (),
+        "xrGetVulkanInstanceExtensionsKHR" => get_vulkan_instance_extensions as *const (),
+        "xrGetVulkanDeviceExtensionsKHR" => get_vulkan_device_extensions as *const (),
         "xrGetVulkanGraphicsDeviceKHR" => get_vulkan_graphics_device as *const (),
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
@@ -443,7 +446,21 @@ unsafe extern "system" fn get_vulkan_graphics_requirements(
     xr::Result::SUCCESS
 }
 
-unsafe extern "system" fn get_vulkan_extensions(
+unsafe fn write_text(
+    text: &str,
+    capacity: u32,
+    count_output: *mut u32,
+    buffer: *mut c_char,
+) -> xr::Result {
+    let mut characters = Vec::new();
+    for byte in text.bytes() {
+        characters.push(byte as c_char);
+    }
+    characters.push(0);
+    unsafe { write_list(&characters, capacity, count_output, buffer) }
+}
+
+unsafe extern "system" fn get_vulkan_instance_extensions(
     instance: xr::Instance,
     system_id: xr::SystemId,
     capacity: u32,
@@ -453,7 +470,20 @@ unsafe extern "system" fn get_vulkan_extensions(
     if let Err(error) = runtime().check_system(instance.into_raw(), system_id.into_raw()) {
         return error;
     }
-    unsafe { write_list(&NO_VULKAN_EXTENSIONS, capacity, count_output, buffer) }
+    unsafe { write_text(VULKAN_INSTANCE_EXTENSIONS, capacity, count_output, buffer) }
+}
+
+unsafe extern "system" fn get_vulkan_device_extensions(
+    instance: xr::Instance,
+    system_id: xr::SystemId,
+    capacity: u32,
+    count_output: *mut u32,
+    buffer: *mut c_char,
+) -> xr::Result {
+    if let Err(error) = runtime().check_system(instance.into_raw(), system_id.into_raw()) {
+        return error;
+    }
+    unsafe { write_text(VULKAN_DEVICE_EXTENSIONS, capacity, count_output, buffer) }
 }
 
 unsafe extern "system" fn get_vulkan_graphics_device(
@@ -662,12 +692,7 @@ unsafe extern "system" fn path_to_string(
         Ok(text) => text,
         Err(error) => return error,
     };
-    let mut characters = Vec::new();
-    for byte in text.bytes() {
-        characters.push(byte as c_char);
-    }
-    characters.push(0);
-    unsafe { write_list(&characters, capacity, count_output, buffer) }
+    unsafe { write_text(&text, capacity, count_output, buffer) }
 }
 
 unsafe extern "system" fn create_action_set(
@@ -1017,25 +1042,42 @@ unsafe extern "system" fn create_swapchain(
         Some(graphics) => graphics.create_images(handle, &request),
         None => return xr::Result::ERROR_RUNTIME_FAILURE,
     };
-    if let Err(error) = made {
-        log(&format!(
-            "Vulkan could not make the swapchain images: {error:?}"
-        ));
-        let _ = runtime().destroy_swapchain(handle);
-        return xr::Result::ERROR_RUNTIME_FAILURE;
+    let shared = match made {
+        Ok(shared) => shared,
+        Err(error) => {
+            log(&format!(
+                "Vulkan could not make the swapchain images: {error:?}"
+            ));
+            let _ = runtime().destroy_swapchain(handle);
+            return xr::Result::ERROR_RUNTIME_FAILURE;
+        }
+    };
+    let told = runtime().share_swapchain(
+        handle,
+        shared.memory_size,
+        shared.memory_type,
+        &shared.files,
+    );
+    if let Err(error) = told {
+        let _ = destroy_swapchain_everywhere(handle);
+        return error;
     }
     *swapchain = xr::Swapchain::from_raw(handle);
     xr::Result::SUCCESS
 }
 
-unsafe extern "system" fn destroy_swapchain(swapchain: xr::Swapchain) -> xr::Result {
-    let destroyed = runtime().destroy_swapchain(swapchain.into_raw());
+fn destroy_swapchain_everywhere(handle: u64) -> Result<(), xr::Result> {
+    let destroyed = runtime().destroy_swapchain(handle);
     if destroyed.is_ok()
         && let Some(graphics) = graphics().as_mut()
     {
-        graphics.destroy_images(swapchain.into_raw());
+        graphics.destroy_images(handle);
     }
-    result_of(destroyed)
+    destroyed
+}
+
+unsafe extern "system" fn destroy_swapchain(swapchain: xr::Swapchain) -> xr::Result {
+    result_of(destroy_swapchain_everywhere(swapchain.into_raw()))
 }
 
 unsafe extern "system" fn enumerate_swapchain_images(
@@ -1091,14 +1133,42 @@ unsafe extern "system" fn wait_swapchain_image(
     if wait_info.is_null() {
         return xr::Result::ERROR_VALIDATION_FAILURE;
     }
-    result_of(runtime().wait_for_image(swapchain.into_raw()))
+    let waited = runtime().wait_for_image(swapchain.into_raw());
+    let image = match waited {
+        Ok(image) => image,
+        Err(error) => return error,
+    };
+    let taken = match graphics().as_ref() {
+        Some(graphics) => graphics.take_for_drawing(swapchain.into_raw(), image),
+        None => return xr::Result::ERROR_RUNTIME_FAILURE,
+    };
+    vulkan_result_of(taken)
+}
+
+fn vulkan_result_of(outcome: Result<(), ash::vk::Result>) -> xr::Result {
+    match outcome {
+        Ok(()) => xr::Result::SUCCESS,
+        Err(error) => {
+            log(&format!("Vulkan could not hand over an image: {error:?}"));
+            xr::Result::ERROR_RUNTIME_FAILURE
+        }
+    }
 }
 
 unsafe extern "system" fn release_swapchain_image(
     swapchain: xr::Swapchain,
     _release_info: *const xr::SwapchainImageReleaseInfo,
 ) -> xr::Result {
-    result_of(runtime().release_image(swapchain.into_raw()))
+    let released = runtime().release_image(swapchain.into_raw());
+    let image = match released {
+        Ok(image) => image,
+        Err(error) => return error,
+    };
+    let given = match graphics().as_ref() {
+        Some(graphics) => graphics.give_to_the_server(swapchain.into_raw(), image),
+        None => return xr::Result::ERROR_RUNTIME_FAILURE,
+    };
+    vulkan_result_of(given)
 }
 
 unsafe extern "system" fn locate_space(

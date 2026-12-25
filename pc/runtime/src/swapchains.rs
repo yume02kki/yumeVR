@@ -29,8 +29,9 @@ pub struct LayerView {
 
 pub struct Swapchain {
     pub handle: u64,
-    width: u32,
-    height: u32,
+    pub format: i64,
+    pub width: u32,
+    pub height: u32,
     next_image: u32,
     acquired: VecDeque<u32>,
     waited: bool,
@@ -61,6 +62,7 @@ impl Swapchain {
     pub fn new(handle: u64, request: &SwapchainRequest) -> Swapchain {
         Swapchain {
             handle,
+            format: request.format,
             width: request.width,
             height: request.height,
             next_image: 0,
@@ -80,21 +82,31 @@ impl Swapchain {
         Ok(image)
     }
 
-    pub fn wait(&mut self) -> Result<(), xr::Result> {
-        if self.acquired.is_empty() || self.waited {
+    pub fn wait(&mut self) -> Result<u32, xr::Result> {
+        if self.waited {
             return Err(xr::Result::ERROR_CALL_ORDER_INVALID);
         }
+        let Some(image) = self.acquired.front() else {
+            return Err(xr::Result::ERROR_CALL_ORDER_INVALID);
+        };
         self.waited = true;
-        Ok(())
+        Ok(*image)
     }
 
-    pub fn release(&mut self) -> Result<(), xr::Result> {
+    pub fn release(&mut self) -> Result<u32, xr::Result> {
         if !self.waited {
             return Err(xr::Result::ERROR_CALL_ORDER_INVALID);
         }
+        let Some(image) = self.acquired.pop_front() else {
+            return Err(xr::Result::ERROR_CALL_ORDER_INVALID);
+        };
         self.waited = false;
-        self.last_released = self.acquired.pop_front();
-        Ok(())
+        self.last_released = Some(image);
+        Ok(image)
+    }
+
+    pub fn last_released(&self) -> Option<u32> {
+        self.last_released
     }
 
     pub fn check_layer_view(&self, view: &LayerView) -> Result<(), xr::Result> {
@@ -238,9 +250,9 @@ mod tests {
             swapchain.release(),
             Err(xr::Result::ERROR_CALL_ORDER_INVALID)
         );
-        assert_eq!(swapchain.wait(), Ok(()));
+        assert_eq!(swapchain.wait(), Ok(0));
         assert_eq!(swapchain.wait(), Err(xr::Result::ERROR_CALL_ORDER_INVALID));
-        assert_eq!(swapchain.release(), Ok(()));
+        assert_eq!(swapchain.release(), Ok(0));
     }
 
     #[test]

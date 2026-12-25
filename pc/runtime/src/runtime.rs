@@ -2,13 +2,17 @@ use crate::actions::Actions;
 use crate::frames::{Begun, FrameTiming, Frames};
 use crate::log::log;
 use crate::paths::Paths;
-use crate::pose_math::from_common;
+use crate::pose_math::{from_common, to_common};
 use crate::spaces::{Origin, Space, locate};
 use crate::swapchains::{LayerView, Swapchain, SwapchainRequest, check_request};
 use openxr_sys as xr;
 use std::collections::VecDeque;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
-use yume_ipc::{DEFAULT_ANSWER_WAIT, IpcClient};
+use yume_ipc::{
+    DEFAULT_ANSWER_WAIT, FrameView, GameFrame, IpcClient, IpcError, MOST_VIEWS_IN_A_FRAME,
+    SwapchainInfo,
+};
 
 pub const RUNTIME_NAME: &str = "yumeVR";
 pub const RUNTIME_VERSION: xr::Version = xr::Version::new(0, 1, 0);
@@ -100,6 +104,42 @@ impl Instance {
             Some(found) => Ok(found),
             None => Err(xr::Result::ERROR_HANDLE_INVALID),
         }
+    }
+
+    fn tell_the_server(&mut self, told: Result<(), IpcError>) -> Result<(), xr::Result> {
+        match told {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if self.server_is_answering {
+                    log(&format!("yume-server stopped listening: {error:?}"));
+                }
+                self.server_is_answering = false;
+                Err(xr::Result::ERROR_RUNTIME_FAILURE)
+            }
+        }
+    }
+
+    fn frame_for_the_server(&mut self, views: &[LayerView]) -> Result<GameFrame, xr::Result> {
+        let mut frame = GameFrame {
+            head: self.head.map(to_common),
+            views: Vec::new(),
+        };
+        for view in views {
+            let swapchain = self.swapchain(view.swapchain)?;
+            swapchain.check_layer_view(view)?;
+            let Some(image) = swapchain.last_released() else {
+                return Err(xr::Result::ERROR_LAYER_INVALID);
+            };
+            frame.views.push(FrameView {
+                swapchain: view.swapchain,
+                image,
+                x: view.x as u32,
+                y: view.y as u32,
+                width: view.width as u32,
+                height: view.height as u32,
+            });
+        }
+        Ok(frame)
     }
 
     fn ask_for_the_head(&mut self) {
@@ -379,13 +419,46 @@ impl Runtime {
         if blend_mode != xr::EnvironmentBlendMode::OPAQUE {
             return Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED);
         }
-        for view in views {
-            instance.swapchain(view.swapchain)?.check_layer_view(view)?;
+        if views.len() > MOST_VIEWS_IN_A_FRAME {
+            return Err(xr::Result::ERROR_LAYER_LIMIT_EXCEEDED);
         }
+        let frame = instance.frame_for_the_server(views)?;
         let session = instance.running_session(session)?;
         session.frames.end()?;
         session.frames_ended += 1;
+        if let Some(server) = &mut instance.server {
+            let told = server.end_frame(frame);
+            let _ = instance.tell_the_server(told);
+        }
         Ok(())
+    }
+
+    pub fn share_swapchain(
+        &mut self,
+        swapchain: u64,
+        memory_size: u64,
+        memory_type: u32,
+        images: &[OwnedFd],
+    ) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        let known = instance.swapchain(swapchain)?;
+        let info = SwapchainInfo {
+            handle: swapchain,
+            width: known.width,
+            height: known.height,
+            vulkan_format: known.format as u32,
+            memory_size,
+            memory_type,
+        };
+        let mut borrowed = Vec::new();
+        for image in images {
+            borrowed.push(image.as_fd());
+        }
+        let Some(server) = &mut instance.server else {
+            return Err(xr::Result::ERROR_RUNTIME_FAILURE);
+        };
+        let told = server.share_swapchain(info, &borrowed);
+        instance.tell_the_server(told)
     }
 
     pub fn create_swapchain(
@@ -412,6 +485,11 @@ impl Runtime {
             return Err(xr::Result::ERROR_HANDLE_INVALID);
         };
         session.swapchains.remove(index);
+        let instance = self.only_instance()?;
+        if let Some(server) = &mut instance.server {
+            let told = server.forget_swapchain(swapchain);
+            let _ = instance.tell_the_server(told);
+        }
         Ok(())
     }
 
@@ -424,11 +502,11 @@ impl Runtime {
         self.only_instance()?.swapchain(swapchain)?.acquire()
     }
 
-    pub fn wait_for_image(&mut self, swapchain: u64) -> Result<(), xr::Result> {
+    pub fn wait_for_image(&mut self, swapchain: u64) -> Result<u32, xr::Result> {
         self.only_instance()?.swapchain(swapchain)?.wait()
     }
 
-    pub fn release_image(&mut self, swapchain: u64) -> Result<(), xr::Result> {
+    pub fn release_image(&mut self, swapchain: u64) -> Result<u32, xr::Result> {
         self.only_instance()?.swapchain(swapchain)?.release()
     }
 
@@ -1606,6 +1684,39 @@ mod tests {
                 Err(xr::Result::ERROR_HANDLE_INVALID)
             );
             assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
+        });
+    }
+
+    #[test]
+    fn a_swapchain_can_be_shared_with_the_server() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            let stand_in = std::fs::File::open("/dev/null").unwrap();
+            let images = [OwnedFd::from(stand_in)];
+
+            assert_eq!(runtime.share_swapchain(swapchain, 1024, 0, &images), Ok(()));
+            assert_eq!(
+                runtime.share_swapchain(NO_SUCH_HANDLE, 1024, 0, &images),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+        });
+    }
+
+    #[test]
+    fn a_frame_shows_at_most_two_views() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            runtime.wait_frame(session, START).unwrap();
+            runtime.begin_frame(session).unwrap();
+            draw_into(runtime, swapchain);
+            let views = [whole_image_of(swapchain); 3];
+
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE, &views),
+                Err(xr::Result::ERROR_LAYER_LIMIT_EXCEEDED)
+            );
         });
     }
 }

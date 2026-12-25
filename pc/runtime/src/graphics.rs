@@ -6,12 +6,15 @@ use crate::swapchains::{IMAGE_COUNT, SwapchainRequest};
 use ash::vk;
 use ash::vk::Handle;
 use openxr_sys as xr;
+use std::os::fd::{FromRawFd, OwnedFd};
 
 pub struct Graphics {
     instance: ash::Instance,
     device: ash::Device,
+    memory_exporter: ash::khr::external_memory_fd::Device,
     physical_device: vk::PhysicalDevice,
     queue: vk::Queue,
+    queue_family: u32,
     command_pool: vk::CommandPool,
     swapchains: Vec<SwapchainImages>,
 }
@@ -20,7 +23,36 @@ struct SwapchainImages {
     handle: u64,
     images: Vec<vk::Image>,
     memories: Vec<vk::DeviceMemory>,
+    memory_size: u64,
+    memory_type: u32,
 }
+
+pub struct SharedImages {
+    pub memory_size: u64,
+    pub memory_type: u32,
+    pub files: Vec<OwnedFd>,
+}
+
+struct Holder {
+    layout: vk::ImageLayout,
+    queue_family: u32,
+    access: vk::AccessFlags,
+    stage: vk::PipelineStageFlags,
+}
+
+const NOT_USED_YET: Holder = Holder {
+    layout: vk::ImageLayout::UNDEFINED,
+    queue_family: vk::QUEUE_FAMILY_IGNORED,
+    access: vk::AccessFlags::empty(),
+    stage: vk::PipelineStageFlags::TOP_OF_PIPE,
+};
+
+const THE_SERVER: Holder = Holder {
+    layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+    queue_family: vk::QUEUE_FAMILY_EXTERNAL,
+    access: vk::AccessFlags::empty(),
+    stage: vk::PipelineStageFlags::TOP_OF_PIPE,
+};
 
 impl Graphics {
     pub fn from_binding(binding: &xr::GraphicsBindingVulkanKHR) -> Result<Graphics, vk::Result> {
@@ -41,11 +73,14 @@ impl Graphics {
             .queue_family_index(binding.queue_family_index)
             .flags(vk::CommandPoolCreateFlags::TRANSIENT);
         let command_pool = unsafe { device.create_command_pool(&pool_info, None) }?;
+        let memory_exporter = ash::khr::external_memory_fd::Device::new(&instance, &device);
         Ok(Graphics {
             instance,
             device,
+            memory_exporter,
             physical_device: vk::PhysicalDevice::from_raw(binding.physical_device as u64),
             queue,
+            queue_family: binding.queue_family_index,
             command_pool,
             swapchains: Vec::new(),
         })
@@ -55,19 +90,76 @@ impl Graphics {
         &mut self,
         handle: u64,
         request: &SwapchainRequest,
-    ) -> Result<(), vk::Result> {
+    ) -> Result<SharedImages, vk::Result> {
         let mut made = SwapchainImages {
             handle,
             images: Vec::new(),
             memories: Vec::new(),
+            memory_size: 0,
+            memory_type: 0,
         };
-        let outcome = self.fill(&mut made, request);
-        if outcome.is_err() {
-            self.destroy(&made);
-            return outcome;
+        let filled = self.fill(&mut made, request);
+        let files = match filled {
+            Ok(()) => self.export(&made),
+            Err(error) => Err(error),
+        };
+        match files {
+            Ok(files) => {
+                let shared = SharedImages {
+                    memory_size: made.memory_size,
+                    memory_type: made.memory_type,
+                    files,
+                };
+                self.swapchains.push(made);
+                Ok(shared)
+            }
+            Err(error) => {
+                self.destroy(&made);
+                Err(error)
+            }
         }
-        self.swapchains.push(made);
-        Ok(())
+    }
+
+    pub fn take_for_drawing(&self, handle: u64, image: u32) -> Result<(), vk::Result> {
+        let image = self.image(handle, image)?;
+        self.hand_over(&[image], &THE_SERVER, &self.the_game())
+    }
+
+    pub fn give_to_the_server(&self, handle: u64, image: u32) -> Result<(), vk::Result> {
+        let image = self.image(handle, image)?;
+        self.hand_over(&[image], &self.the_game(), &THE_SERVER)
+    }
+
+    fn the_game(&self) -> Holder {
+        Holder {
+            layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            queue_family: self.queue_family,
+            access: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            stage: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+        }
+    }
+
+    fn image(&self, handle: u64, image: u32) -> Result<vk::Image, vk::Result> {
+        let swapchain = self.swapchains.iter().find(|known| known.handle == handle);
+        match swapchain {
+            Some(swapchain) => match swapchain.images.get(image as usize) {
+                Some(image) => Ok(*image),
+                None => Err(vk::Result::ERROR_UNKNOWN),
+            },
+            None => Err(vk::Result::ERROR_UNKNOWN),
+        }
+    }
+
+    fn export(&self, swapchain: &SwapchainImages) -> Result<Vec<OwnedFd>, vk::Result> {
+        let mut files = Vec::new();
+        for memory in &swapchain.memories {
+            let export_info = vk::MemoryGetFdInfoKHR::default()
+                .memory(*memory)
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+            let file = unsafe { self.memory_exporter.get_memory_fd(&export_info) }?;
+            files.push(unsafe { OwnedFd::from_raw_fd(file) });
+        }
+        Ok(files)
     }
 
     pub fn images_of(&self, handle: u64) -> Option<Vec<u64>> {
@@ -101,11 +193,21 @@ impl Graphics {
         for _ in 0..IMAGE_COUNT {
             let image = self.create_image(request)?;
             swapchain.images.push(image);
-            let memory = self.allocate_memory_for(image)?;
+            let needs = unsafe { self.device.get_image_memory_requirements(image) };
+            let Some(memory_type) = self.graphics_card_memory_type(needs.memory_type_bits) else {
+                return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+            };
+            swapchain.memory_size = needs.size;
+            swapchain.memory_type = memory_type;
+            let memory = self.allocate_memory_for(image, needs.size, memory_type)?;
             swapchain.memories.push(memory);
             unsafe { self.device.bind_image_memory(image, memory, 0) }?;
         }
-        self.make_ready_to_draw_into(&swapchain.images)
+        let server = Holder {
+            queue_family: vk::QUEUE_FAMILY_IGNORED,
+            ..THE_SERVER
+        };
+        self.hand_over(&swapchain.images, &NOT_USED_YET, &server)
     }
 
     fn create_image(&self, request: &SwapchainRequest) -> Result<vk::Image, vk::Result> {
@@ -118,7 +220,10 @@ impl Graphics {
             | vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::TRANSFER_SRC
             | vk::ImageUsageFlags::TRANSFER_DST;
+        let mut shared_info = vk::ExternalMemoryImageCreateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
         let image_info = vk::ImageCreateInfo::default()
+            .push_next(&mut shared_info)
             .image_type(vk::ImageType::TYPE_2D)
             .format(vk::Format::from_raw(request.format as i32))
             .extent(size)
@@ -132,13 +237,19 @@ impl Graphics {
         unsafe { self.device.create_image(&image_info, None) }
     }
 
-    fn allocate_memory_for(&self, image: vk::Image) -> Result<vk::DeviceMemory, vk::Result> {
-        let needs = unsafe { self.device.get_image_memory_requirements(image) };
-        let Some(memory_type) = self.graphics_card_memory_type(needs.memory_type_bits) else {
-            return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
-        };
+    fn allocate_memory_for(
+        &self,
+        image: vk::Image,
+        size: u64,
+        memory_type: u32,
+    ) -> Result<vk::DeviceMemory, vk::Result> {
+        let mut export_info = vk::ExportMemoryAllocateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        let mut only_for_this_image = vk::MemoryDedicatedAllocateInfo::default().image(image);
         let memory_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(needs.size)
+            .push_next(&mut export_info)
+            .push_next(&mut only_for_this_image)
+            .allocation_size(size)
             .memory_type_index(memory_type);
         unsafe { self.device.allocate_memory(&memory_info, None) }
     }
@@ -158,13 +269,18 @@ impl Graphics {
         None
     }
 
-    fn make_ready_to_draw_into(&self, images: &[vk::Image]) -> Result<(), vk::Result> {
+    fn hand_over(
+        &self,
+        images: &[vk::Image],
+        from: &Holder,
+        to: &Holder,
+    ) -> Result<(), vk::Result> {
         let buffer_info = vk::CommandBufferAllocateInfo::default()
             .command_pool(self.command_pool)
             .level(vk::CommandBufferLevel::PRIMARY)
             .command_buffer_count(1);
         let buffers = unsafe { self.device.allocate_command_buffers(&buffer_info) }?;
-        let outcome = self.record_and_run(buffers[0], images);
+        let outcome = self.record_and_run(buffers[0], images, from, to);
         unsafe {
             self.device
                 .free_command_buffers(self.command_pool, &buffers)
@@ -176,6 +292,8 @@ impl Graphics {
         &self,
         commands: vk::CommandBuffer,
         images: &[vk::Image],
+        from: &Holder,
+        to: &Holder,
     ) -> Result<(), vk::Result> {
         let whole_image = vk::ImageSubresourceRange {
             aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -184,17 +302,18 @@ impl Graphics {
             base_array_layer: 0,
             layer_count: 1,
         };
-        let mut layout_changes = Vec::new();
+        let mut changes = Vec::new();
         for image in images {
             let change = vk::ImageMemoryBarrier::default()
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .old_layout(from.layout)
+                .new_layout(to.layout)
+                .src_queue_family_index(from.queue_family)
+                .dst_queue_family_index(to.queue_family)
+                .src_access_mask(from.access)
+                .dst_access_mask(to.access)
                 .image(*image)
                 .subresource_range(whole_image);
-            layout_changes.push(change);
+            changes.push(change);
         }
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -204,12 +323,12 @@ impl Graphics {
             self.device.begin_command_buffer(commands, &begin_info)?;
             self.device.cmd_pipeline_barrier(
                 commands,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                from.stage,
+                to.stage,
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &layout_changes,
+                &changes,
             );
             self.device.end_command_buffer(commands)?;
             self.device

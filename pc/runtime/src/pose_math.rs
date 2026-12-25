@@ -1,5 +1,5 @@
 use openxr_sys as xr;
-use yume_common::Pose;
+use yume_common::{Pose, Position, Rotation};
 
 pub fn from_common(pose: Pose) -> xr::Posef {
     xr::Posef {
@@ -13,6 +13,22 @@ pub fn from_common(pose: Pose) -> xr::Posef {
             x: pose.position.x,
             y: pose.position.y,
             z: pose.position.z,
+        },
+    }
+}
+
+pub fn to_common(pose: xr::Posef) -> Pose {
+    Pose {
+        position: Position {
+            x: pose.position.x,
+            y: pose.position.y,
+            z: pose.position.z,
+        },
+        rotation: Rotation {
+            x: pose.orientation.x,
+            y: pose.orientation.y,
+            z: pose.orientation.z,
+            w: pose.orientation.w,
         },
     }
 }
@@ -132,7 +148,6 @@ pub mod test_poses {
 mod tests {
     use super::test_poses::*;
     use super::*;
-    use yume_common::{Position, Rotation};
 
     #[test]
     fn a_common_pose_keeps_its_numbers() {
@@ -151,6 +166,7 @@ mod tests {
         };
 
         let converted = from_common(pose);
+        assert_eq!(to_common(converted), pose);
 
         assert_eq!(
             converted.position,
