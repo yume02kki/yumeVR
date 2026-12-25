@@ -83,10 +83,15 @@ impl Mover {
     }
 
     fn answer(&mut self) -> String {
-        // When both hands grab, the left one leads, so they never pull against each other.
+        // When both hands grab, the one that grabbed last leads, so they never pull against
+        // each other.
         let left_pull = self.left.pull();
         let right_pull = self.right.pull();
-        if let Some(pull) = left_pull.or(right_pull) {
+        let pull = match self.left.frames_held <= self.right.frames_held {
+            true => left_pull.or(right_pull),
+            false => right_pull.or(left_pull),
+        };
+        if let Some(pull) = pull {
             for (moved, pulled) in self.moved.iter_mut().zip(pull) {
                 *moved -= pulled;
             }
@@ -176,6 +181,31 @@ mod tests {
         let space = frame(&mut mover, "left", 0.25, HELD);
 
         assert_eq!(space, "space -0.25 0 0 0 0 0 1");
+    }
+
+    #[test]
+    fn when_both_hands_grab_the_one_that_grabbed_last_leads() {
+        let mut mover = Mover::default();
+        hold_long_enough(&mut mover, "left", 0.0);
+        hold_long_enough(&mut mover, "right", 0.0);
+        frame(&mut mover, "right", 0.0, HELD);
+
+        mover.hear("left 0.5 1 0 0 0 0 1");
+        let space = frame(&mut mover, "right", 0.25, HELD);
+
+        assert_eq!(space, "space -0.25 0 0 0 0 0 1");
+    }
+
+    #[test]
+    fn when_the_last_hand_lets_go_the_other_one_leads_again() {
+        let mut mover = Mover::default();
+        hold_long_enough(&mut mover, "left", 0.0);
+        hold_long_enough(&mut mover, "right", 0.0);
+        frame(&mut mover, "right", 0.0, RELEASED);
+
+        let space = frame(&mut mover, "left", 0.5, HELD);
+
+        assert_eq!(space, "space -0.5 0 0 0 0 0 1");
     }
 
     #[test]
