@@ -14,6 +14,8 @@ use yume_protocol::{
     VideoReport,
 };
 
+/// The lenses click from one place to the next in steps bigger than this, in metres.
+const LENSES_MOVED_BY: f32 = 0.0005;
 const KEY_FILE: &str = "paired_pc";
 /// Put the PC's address in this file when the HMD can't find the PC by itself.
 const ADDRESS_FILE: &str = "pc.txt";
@@ -171,11 +173,17 @@ impl Pc {
     }
 
     /// The PC draws the two eyes this far apart, in metres.
-    /// Says whether this is a new distance.
-    pub fn tell_eye_distance(&mut self, eye_distance: f32) -> bool {
-        let is_new = self.eye_distance != Some(eye_distance);
-        self.eye_distance = Some(eye_distance);
-        is_new
+    /// Gives the distance to use. The measured one shakes a little, so the one told before is
+    /// kept until the lenses have really been moved.
+    pub fn tell_eye_distance(&mut self, measured: f32) -> f32 {
+        match self.eye_distance {
+            Some(told) if (measured - told).abs() < LENSES_MOVED_BY => told,
+            _ => {
+                println!("the eyes are {measured} m apart");
+                self.eye_distance = Some(measured);
+                measured
+            }
+        }
     }
 
     /// A frame builds on the one before it, so after a lost one only a whole picture looks right.
