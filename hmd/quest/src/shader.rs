@@ -1,6 +1,6 @@
 //! A small program that runs on the GPU and decides where things show and in which color.
 
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use glow::HasContext;
 
 pub struct Shader {
@@ -57,6 +57,27 @@ impl Shader {
         unsafe {
             let slot = gl.get_uniform_location(self.program, name);
             gl.uniform_2_f32(slot.as_ref(), value.x, value.y);
+        }
+    }
+
+    pub fn set_vec4(&self, gl: &glow::Context, name: &str, value: Vec4) {
+        unsafe {
+            let slot = gl.get_uniform_location(self.program, name);
+            gl.uniform_4_f32(slot.as_ref(), value.x, value.y, value.z, value.w);
+        }
+    }
+
+    pub fn set_float(&self, gl: &glow::Context, name: &str, value: f32) {
+        unsafe {
+            let slot = gl.get_uniform_location(self.program, name);
+            gl.uniform_1_f32(slot.as_ref(), value);
+        }
+    }
+
+    pub fn set_int(&self, gl: &glow::Context, name: &str, value: i32) {
+        unsafe {
+            let slot = gl.get_uniform_location(self.program, name);
+            gl.uniform_1_i32(slot.as_ref(), value);
         }
     }
 }

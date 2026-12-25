@@ -8,8 +8,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
+basisu = "0.1.1"
 glam = "0.34"
 glow = "0.18"
+gltf = { version = "1.4.1", default-features = false, features = ["allow_empty_texture", "extensions", "utils"] }
 khronos-egl = { version = "6", features = ["static", "no-pkg-config"] }
 openxr = "0.23"
 resvg = { version = "0.51", default-features = false, features = ["fontdb"] }

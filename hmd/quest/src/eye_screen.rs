@@ -2,20 +2,24 @@
 
 use crate::hmd::place_of;
 use crate::scene::Scene;
-use glam::Mat4;
 use glam::camera::rh::proj::opengl::frustum;
+use glam::{Mat4, Vec3};
 use glow::HasContext;
 use openxr as xr;
 use std::error::Error;
 use std::num::NonZeroU32;
 
+const SAMPLES: i32 = 4;
 const NEAREST_VISIBLE: f32 = 0.05;
 const FARTHEST_VISIBLE: f32 = 100.0;
 
 pub struct EyeScreen {
     swapchain: xr::Swapchain<xr::OpenGlEs>,
     images: Vec<u32>,
-    framebuffer: glow::Framebuffer,
+    /// We draw here, with several samples in every pixel, so edges come out smooth.
+    canvas: glow::Framebuffer,
+    /// This holds the image for OpenXR, with one color in every pixel.
+    result: glow::Framebuffer,
     width: i32,
     height: i32,
 }
@@ -40,12 +44,12 @@ impl EyeScreen {
         })?;
         let images = swapchain.enumerate_images()?;
         let (width, height) = (width as i32, height as i32);
-        let framebuffer = create_framebuffer(gl, width, height)?;
 
         Ok(EyeScreen {
             swapchain,
             images,
-            framebuffer,
+            canvas: create_canvas(gl, width, height)?,
+            result: unsafe { gl.create_framebuffer()? },
             width,
             height,
         })
@@ -57,7 +61,12 @@ impl EyeScreen {
 
         let image = NonZeroU32::new(self.images[index as usize]).map(glow::NativeTexture);
         unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.canvas));
+            gl.viewport(0, 0, self.width, self.height);
+        }
+        scene.draw(gl, &camera(view));
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.result));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
@@ -65,10 +74,21 @@ impl EyeScreen {
                 image,
                 0,
             );
-            gl.viewport(0, 0, self.width, self.height);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.canvas));
+            let (width, height) = (self.width, self.height);
+            gl.blit_framebuffer(
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                width,
+                height,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
         }
-        scene.draw(gl, camera(view));
-
         self.swapchain.release_image()
     }
 
@@ -92,32 +112,32 @@ impl EyeScreen {
     }
 }
 
-/// The color image changes every frame, so only depth is attached here.
-fn create_framebuffer(
-    gl: &glow::Context,
-    width: i32,
-    height: i32,
-) -> Result<glow::Framebuffer, String> {
-    unsafe {
-        let depth = gl.create_renderbuffer()?;
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, width, height);
+/// How one eye sees the room.
+pub struct Camera {
+    /// Turns a point in the room into a point on the eye's screen.
+    pub view: Mat4,
+    pub position: Vec3,
+}
 
-        let framebuffer = gl.create_framebuffer()?;
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-        gl.framebuffer_renderbuffer(
-            glow::FRAMEBUFFER,
-            glow::DEPTH_ATTACHMENT,
-            glow::RENDERBUFFER,
-            Some(depth),
-        );
-        Ok(framebuffer)
+fn create_canvas(gl: &glow::Context, width: i32, height: i32) -> Result<glow::Framebuffer, String> {
+    unsafe {
+        let canvas = gl.create_framebuffer()?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(canvas));
+        for (place, format) in [
+            (glow::COLOR_ATTACHMENT0, glow::SRGB8_ALPHA8),
+            (glow::DEPTH_ATTACHMENT, glow::DEPTH_COMPONENT24),
+        ] {
+            let buffer = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(buffer));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, SAMPLES, format, width, height);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, place, glow::RENDERBUFFER, Some(buffer));
+        }
+        Ok(canvas)
     }
 }
 
-/// Turns a point in the room into a point on this eye's screen.
-fn camera(view: &xr::View) -> Mat4 {
-    let room_seen_from_eye = place_of(view.pose).inverse();
+fn camera(view: &xr::View) -> Camera {
+    let eye = place_of(view.pose);
 
     // Each eye sees farther to its own side, so the four angles differ.
     let lens = frustum(
@@ -128,5 +148,8 @@ fn camera(view: &xr::View) -> Mat4 {
         NEAREST_VISIBLE,
         FARTHEST_VISIBLE,
     );
-    lens * room_seen_from_eye
+    Camera {
+        view: lens * eye.inverse(),
+        position: eye.w_axis.truncate(),
+    }
 }

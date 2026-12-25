@@ -3,14 +3,18 @@
 use crate::controllers::{Controllers, Pointer};
 use crate::eye_screen::EyeScreen;
 use crate::graphics::Graphics;
+use crate::room::Room;
 use crate::scene::Scene;
 use android_activity::AndroidApp;
 use glam::{Mat4, Quat, Vec3};
 use openxr as xr;
 use std::error::Error;
 
+/// Left and right, like the hands of a Pointer.
+const MODELS: [&str; 2] = ["/model_fb/controller/left", "/model_fb/controller/right"];
 const TWO_EYES: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
-const HIDE_THE_ROOM: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
+/// The Quest shows the room as a layer of its own, so nothing needs to shine through.
+const NOTHING_SHINES_THROUGH: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HmdStatus {
@@ -22,6 +26,8 @@ pub enum HmdStatus {
 /// One picture to draw: when it shows, and where everything will be at that moment.
 pub struct Frame {
     display_time: xr::Time,
+    /// How long the frame shows.
+    pub seconds: f32,
     /// Empty while there is nothing to draw.
     pub eyes: Vec<xr::View>,
     pub pointers: Vec<Pointer>,
@@ -30,12 +36,14 @@ pub struct Frame {
 
 pub struct Hmd {
     status: HmdStatus,
+    /// None on an HMD that can't show the room. The menu then floats in the dark.
+    room: Option<Room>,
     eye_screens: Vec<EyeScreen>,
     controllers: Controllers,
     floor: xr::Space,
     frame_waiter: xr::FrameWaiter,
     frame_stream: xr::FrameStream<xr::OpenGlEs>,
-    session: xr::Session<xr::OpenGlEs>,
+    pub session: xr::Session<xr::OpenGlEs>,
     instance: xr::Instance,
 }
 
@@ -73,6 +81,7 @@ impl Hmd {
 
         Ok(Hmd {
             status: HmdStatus::Waiting,
+            room: show_room(&instance, &session),
             eye_screens,
             controllers: Controllers::new(&instance, &session)?,
             floor,
@@ -118,6 +127,7 @@ impl Hmd {
         self.controllers.update(&self.session)?;
         Ok(Frame {
             display_time,
+            seconds: state.predicted_display_period.as_nanos() as f32 / 1e9,
             eyes: if state.should_render {
                 self.find_eyes(display_time)?
             } else {
@@ -139,7 +149,7 @@ impl Hmd {
         if frame.eyes.is_empty() {
             return self
                 .frame_stream
-                .end(frame.display_time, HIDE_THE_ROOM, &[]);
+                .end(frame.display_time, NOTHING_SHINES_THROUGH, &[]);
         }
 
         let mut pictures = Vec::new();
@@ -147,11 +157,45 @@ impl Hmd {
             screen.draw(gl, scene, eye)?;
             pictures.push(screen.picture(eye));
         }
-        let layer = xr::CompositionLayerProjection::new()
+        let window = scene.window.layer(&self.floor);
+        let controllers = xr::CompositionLayerProjection::new()
+            .layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
             .space(&self.floor)
             .views(&pictures);
+
+        // From back to front.
+        let mut layers: Vec<&xr::CompositionLayerBase<xr::OpenGlEs>> = Vec::new();
+        if let Some(room) = &self.room {
+            layers.push(room.layer());
+        }
+        if let Some(window) = &window {
+            layers.push(window);
+        }
+        layers.push(&controllers);
         self.frame_stream
-            .end(frame.display_time, HIDE_THE_ROOM, &[&layer])
+            .end(frame.display_time, NOTHING_SHINES_THROUGH, &layers)
+    }
+
+    /// The Quest's own 3D model of a controller. None until that controller is on.
+    pub fn controller_model(&self, hand: usize) -> xr::Result<Option<Vec<u8>>> {
+        if self.instance.exts().fb_render_model.is_none() {
+            return Ok(None);
+        }
+        let wanted = self.instance.string_to_path(MODELS[hand])?;
+        // OpenXR wants to be asked for the list before it answers about one model.
+        let paths = self.session.enumerate_render_model_paths_fb()?;
+        if !paths.contains(&wanted) {
+            return Ok(None);
+        }
+        let files_we_can_read = xr::RenderModelFlagsFB::SUPPORTS_GLTF_2_0_SUBSET_1
+            | xr::RenderModelFlagsFB::SUPPORTS_GLTF_2_0_SUBSET_2;
+        let model = self
+            .session
+            .get_render_model_properties_fb(wanted, files_we_can_read)?;
+        if model.model_key == xr::RenderModelKeyFB::NULL {
+            return Ok(None);
+        }
+        self.session.load_render_model_fb(model.model_key).map(Some)
     }
 
     /// Where each eye will be when the frame shows. Empty while the HMD can't find itself in the room.
@@ -178,6 +222,31 @@ pub fn place_of(pose: xr::Posef) -> Mat4 {
     )
 }
 
+/// The opposite of place_of.
+pub fn pose_of(place: Mat4) -> xr::Posef {
+    let (_, rotation, position) = place.to_scale_rotation_translation();
+    xr::Posef {
+        orientation: xr::Quaternionf {
+            x: rotation.x,
+            y: rotation.y,
+            z: rotation.z,
+            w: rotation.w,
+        },
+        position: xr::Vector3f {
+            x: position.x,
+            y: position.y,
+            z: position.z,
+        },
+    }
+}
+
+fn show_room(instance: &xr::Instance, session: &xr::Session<xr::OpenGlEs>) -> Option<Room> {
+    instance.exts().fb_passthrough?;
+    Room::new(session)
+        .inspect_err(|error| eprintln!("can't show the room: {error}"))
+        .ok()
+}
+
 fn create_instance(app: &AndroidApp) -> Result<xr::Instance, Box<dyn Error>> {
     let android = unsafe { xr::AndroidPlatformInfo::new(app.vm_as_ptr(), app.activity_as_ptr()) };
     let openxr = unsafe { xr::Entry::load(&android)? };
@@ -185,6 +254,11 @@ fn create_instance(app: &AndroidApp) -> Result<xr::Instance, Box<dyn Error>> {
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_android_create_instance = true;
     extensions.khr_opengl_es_enable = true;
+
+    // The app also works without these two.
+    let offered = openxr.enumerate_extensions()?;
+    extensions.fb_passthrough = offered.fb_passthrough;
+    extensions.fb_render_model = offered.fb_render_model;
 
     let app_info = xr::ApplicationInfo {
         application_name: "yume-quest",

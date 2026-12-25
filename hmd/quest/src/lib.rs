@@ -1,15 +1,21 @@
 //! Android opens the app here. The README lists the other files in reading order.
 
-mod block;
+mod controller_view;
 mod controllers;
 mod drawing;
 mod eye_screen;
+mod fade;
 mod graphics;
 mod hmd;
 mod menu;
+mod model;
+mod model_file;
+mod ray;
+mod room;
 mod scene;
 mod shader;
 mod window;
+mod window_painter;
 
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
 use graphics::Graphics;
@@ -31,8 +37,8 @@ fn android_main(app: AndroidApp) {
 
 fn run(app: &AndroidApp) -> Result<(), Box<dyn Error>> {
     let graphics = Graphics::new()?;
-    let mut scene = Scene::new(&graphics.gl)?;
     let mut hmd = Hmd::connect(app, &graphics)?;
+    let mut scene = Scene::new(&graphics.gl, &hmd)?;
 
     loop {
         let status = hmd.update_status()?;
@@ -47,7 +53,7 @@ fn run(app: &AndroidApp) -> Result<(), Box<dyn Error>> {
         if status == HmdStatus::Showing {
             let frame = hmd.start_frame()?;
             if !frame.eyes.is_empty() {
-                scene.update(&graphics.gl, &frame)?;
+                scene.update(&graphics.gl, &hmd, &frame)?;
             }
             hmd.finish_frame(&graphics.gl, &frame, &scene)?;
         }

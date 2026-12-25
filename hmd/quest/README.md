@@ -1,6 +1,6 @@
 # yume-quest
 
-The Quest app. It opens a floating menu where you choose a PC, connect, see the PIN and disconnect. Point a controller at a button and pull the trigger.
+The Quest app. It opens a menu that floats in your real room, where you choose a PC, connect, see the PIN and disconnect. Point a controller at a button and pull the trigger.
 
 There is no networking yet, so the PC, the PIN and the numbers are examples. The app plays the PC's part:
 
@@ -38,6 +38,12 @@ A Quest only installs your own apps in developer mode. You do this once.
 
 This builds the app, installs it and opens it. `./build.sh` only builds, and leaves the app in `target/yume-quest.apk`.
 
+If adb says there is more than one device, pick yours from `adb devices`:
+
+```
+ANDROID_SERIAL=<the first word of its line> ./run.sh
+```
+
 To see what the app prints:
 
 ```
@@ -49,15 +55,21 @@ adb logcat -s RustStdoutStderr
 | File | Its one job |
 |---|---|
 | `src/lib.rs` | Starts everything and runs the main loop |
-| `src/scene.rs` | What you see: the floor, the window and the controllers' rays |
+| `src/scene.rs` | What floats in your room: the window, the controllers and their rays |
 | `src/menu.rs` | Which screen the menu shows, and what its buttons do |
 | `src/screens/` | How each screen looks. They are SVG files, and `window.svg` goes around the others |
 | `src/drawing.rs` | Turns a screen into pixels, and finds the button at a spot |
-| `src/window.rs` | The floating window: where it is, and where a ray meets it |
-| `src/controllers.rs` | Where the controllers point and what you press |
+| `src/window.rs` | The floating window: where it is, what you point at, and how it moves |
+| `src/window_painter.rs`, `src/window.frag` | Paint the window, with everything on it that moves |
+| `src/fade.rs` | A number that glides between 0 and 1. Every animation uses it |
+| `src/controllers.rs` | Where the controllers are, where they point and what you press |
+| `src/controller_view.rs` | Gets the Quest's own 3D model of each controller |
+| `src/model_file.rs` | Reads a 3D model from a GLB file |
+| `src/model.rs` | Draws a 3D model |
+| `src/ray.rs` | Draws the ray from a controller to the window |
 | `src/hmd.rs` | Talks to the HMD through OpenXR |
+| `src/room.rs` | Shows your real room, from the HMD's cameras |
 | `src/eye_screen.rs` | Draws one eye's picture, with a camera that matches the eye |
-| `src/block.rs` | Draws colored blocks |
 | `src/shader.rs` | Loads the small programs that run on the GPU |
 | `src/graphics.rs` | Starts OpenGL ES |
 | `AndroidManifest.xml` | Tells the Quest that this is a VR app |
