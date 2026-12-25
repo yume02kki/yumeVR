@@ -470,7 +470,7 @@ impl Server {
         if received.message.message_type().is_sent_before_a_session() {
             return self.handle_pairing(&received.message, now);
         }
-        self.handle_in_a_session(received);
+        self.handle_in_a_session(received, now);
         Ok(())
     }
 
@@ -510,7 +510,11 @@ impl Server {
         Ok(())
     }
 
-    fn handle_in_a_session(&mut self, received: Received) {
+    fn handle_in_a_session(&mut self, received: Received, now: PcTime) {
+        if let Message::VideoReport(report) = received.message {
+            self.video.hear(report, now);
+            return;
+        }
         if let Message::MicSound { opus } = received.message {
             if !self.mic_is_muted {
                 self.sound.add_mic_sound(opus, received.counter);

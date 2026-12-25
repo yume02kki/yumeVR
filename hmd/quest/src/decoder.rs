@@ -112,6 +112,14 @@ impl Decoder {
         self.feed_the_chip()
     }
 
+    pub fn a_frame_was_lost(&mut self) {
+        self.drop_the_waiting_frames("a frame was lost on the way");
+    }
+
+    pub fn wants_a_whole_picture(&self) -> bool {
+        self.needs_a_keyframe
+    }
+
     fn feed_the_chip(&mut self) -> Result<(), Box<dyn Error>> {
         while let Some((counter, frame)) = self.waiting.front() {
             let DequeuedInputBufferResult::Buffer(mut input) =

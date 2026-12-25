@@ -78,6 +78,7 @@ HMD                                    PC
 | 15 | Pair result | HMD to PC | UDP | no |
 | 16 | Session start | HMD to PC | UDP | no |
 | 17 | Session answer | PC to HMD | UDP | no |
+| 18 | Video report | HMD to PC | UDP | no |
 
 A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres, then rotation x, y, z, w. Directions match OpenXR: x is right, y is up and -z is forward.
 
@@ -167,6 +168,19 @@ It's one wide picture with both eyes side by side. The PC sends a complete pictu
 
 A battery is 0 to 100 percent, or 255 when the HMD doesn't know it. A PC that never gets this message shows no battery and no name.
 
+**Video report**, 5 bytes. The HMD sends it about five times a second, and more often while it waits for a complete picture.
+
+| Field | Size |
+|---|---|
+| Video frames received since the last report | 2 bytes |
+| Video frames lost since the last report | 2 bytes |
+| Flags | 1 byte |
+
+- A frame counts as lost when a newer one starts to arrive before all of its chunks came.
+- Bit 0 of the flags asks for a complete picture. The other bits are unused and always 0.
+- The PC lowers the video's bitrate after a report with lost frames, and raises it slowly while nothing is lost.
+- The PC answers a request with a complete picture, but not more often than every 150 ms. A PC that never gets this message keeps its full bitrate.
+
 **Game sound** and **Mic sound:** Opus data, 10 ms in each packet, at 48 kHz. Game sound is stereo and the mic is mono. While muted, the HMD sends no mic packets at all.
 
 ## 7. When packets go wrong
@@ -176,7 +190,8 @@ A battery is 0 to 100 percent, or 255 when the HMD doesn't know it. A PC that ne
 | Hello, Config, Ready, Bye | TCP sends it again | can't happen |
 | Ping, Pong | wait for the next one | still useful, because it carries its own times |
 | Pose | use the next one | ignore it if a newer one has arrived |
-| Video frame | skip it. The picture may glitch until the next keyframe | ignore it if a newer one has started |
+| Video frame | skip it. The HMD keeps showing the last good picture and asks for a complete one in its Video report | ignore it if a newer one has started |
+| Video report | wait for the next one | use it anyway |
 | Vibration | that buzz is missed | play it anyway |
 | Game sound, Mic sound | cover the gap with a short fade | drop it if its moment has passed |
 | Device status | wait for the next one | ignore it if a newer one has arrived |

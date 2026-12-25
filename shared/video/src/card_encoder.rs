@@ -53,6 +53,8 @@ struct Feedback {
 pub struct CardEncoder {
     card: Card,
     settings: EncoderSettings,
+    /// The rate the card was last told. It has to hear this one again before a new one.
+    bits_per_second_in_use: u32,
     size: CodedSize,
     limits: Limits,
     counter: FrameCounter,
@@ -109,6 +111,11 @@ impl CardEncoder {
         Ok(encoder)
     }
 
+    /// The next frame, and every one after it, aims for this many bits a second.
+    pub fn set_bits_per_second(&mut self, bits_per_second: u32) {
+        self.settings.bits_per_second = bits_per_second;
+    }
+
     pub fn request_keyframe(&mut self) {
         self.counter.request_keyframe();
     }
@@ -144,6 +151,7 @@ impl CardEncoder {
         Ok(CardEncoder {
             card,
             settings,
+            bits_per_second_in_use: settings.bits_per_second,
             size,
             limits,
             counter: FrameCounter::new(settings.frames_between_keyframes),
@@ -200,6 +208,7 @@ impl CardEncoder {
         self.read_bitstream(&mut h264)?;
         self.previous = Some(numbers);
         self.frames_encoded += 1;
+        self.bits_per_second_in_use = self.settings.bits_per_second;
         Ok(EncodedFrame {
             h264,
             is_keyframe: numbers.is_keyframe,
@@ -766,25 +775,36 @@ impl CardEncoder {
         let mode = self.rate_control_mode();
         let uses_rate_control = mode != vk::VideoEncodeRateControlModeFlagsKHR::DISABLED;
         let mut h264_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
-        let all_layers = [self.rate_control_layer().push_next(&mut h264_layer)];
-        let layers = if uses_rate_control {
-            &all_layers[..]
+        let mut h264_layer_in_use = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        let wanted = self.settings.bits_per_second;
+        let in_use = self.bits_per_second_in_use;
+        let rate_changes = uses_rate_control && wanted != in_use;
+        let wanted_layers = [self.rate_control_layer(wanted).push_next(&mut h264_layer)];
+        let layers_in_use = [self
+            .rate_control_layer(in_use)
+            .push_next(&mut h264_layer_in_use)];
+        let (layers, layers_at_begin) = if uses_rate_control {
+            (&wanted_layers[..], &layers_in_use[..])
         } else {
-            &all_layers[..0]
+            (&wanted_layers[..0], &layers_in_use[..0])
         };
         let mut h264_rate_at_begin = h264_rate_control();
         let mut h264_rate_at_control = h264_rate_control();
-        let mut rate_at_begin = rate_control(mode, layers);
+        let mut rate_at_begin = rate_control(mode, layers_at_begin);
         let mut rate_at_control = rate_control(mode, layers);
+        let control_flags = match is_first_frame {
+            true => {
+                vk::VideoCodingControlFlagsKHR::RESET
+                    | vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL
+            }
+            false => vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL,
+        };
         let mut begin_coding = vk::VideoBeginCodingInfoKHR::default()
             .video_session(self.session)
             .video_session_parameters(self.parameters)
             .reference_slots(bound);
         let mut start_over = vk::VideoCodingControlInfoKHR::default()
-            .flags(
-                vk::VideoCodingControlFlagsKHR::RESET
-                    | vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL,
-            )
+            .flags(control_flags)
             .push_next(&mut rate_at_control);
         if uses_rate_control {
             start_over = start_over.push_next(&mut h264_rate_at_control);
@@ -832,7 +852,7 @@ impl CardEncoder {
             device.cmd_pipeline_barrier2(commands, &dependencies);
             device.cmd_reset_query_pool(commands, self.query_pool, 0, 1);
             (video.cmd_begin_video_coding_khr)(commands, &begin_coding);
-            if is_first_frame {
+            if is_first_frame || rate_changes {
                 (video.cmd_control_video_coding_khr)(commands, &start_over);
             }
             device.cmd_begin_query(commands, self.query_pool, 0, no_flags);
@@ -863,8 +883,11 @@ impl CardEncoder {
         }
     }
 
-    fn rate_control_layer(&self) -> vk::VideoEncodeRateControlLayerInfoKHR<'static> {
-        let bits_per_second = self.settings.bits_per_second as u64;
+    fn rate_control_layer(
+        &self,
+        bits_per_second: u32,
+    ) -> vk::VideoEncodeRateControlLayerInfoKHR<'static> {
+        let bits_per_second = u64::from(bits_per_second);
         vk::VideoEncodeRateControlLayerInfoKHR::default()
             .average_bitrate(bits_per_second)
             .max_bitrate(bits_per_second)
@@ -1156,6 +1179,45 @@ mod tests {
                 "frame {frame_number}: {difference}"
             );
         }
+    }
+
+    fn bytes_of_frames(encoder: &mut CardEncoder, frames: std::ops::Range<usize>) -> usize {
+        let mut bytes = 0;
+        for frame_number in frames {
+            bytes += encoder
+                .encode(&noisy_picture(frame_number))
+                .unwrap()
+                .h264
+                .len();
+        }
+        bytes
+    }
+
+    fn noisy_picture(frame_number: usize) -> Picture {
+        let mut rgb = Vec::new();
+        let mut number = frame_number as u32 + 1;
+        for _ in 0..WIDTH * HEIGHT * 3 {
+            number = number.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            rgb.push((number >> 24) as u8);
+        }
+        Picture::new(WIDTH, HEIGHT, rgb).unwrap()
+    }
+
+    #[test]
+    fn a_lower_rate_makes_the_frames_after_it_smaller() {
+        let Some(mut encoder) = encoder_or_skip() else {
+            return;
+        };
+
+        let at_the_full_rate = bytes_of_frames(&mut encoder, 0..40);
+        encoder.set_bits_per_second(SETTINGS.bits_per_second / 8);
+        bytes_of_frames(&mut encoder, 40..60);
+        let at_the_low_rate = bytes_of_frames(&mut encoder, 60..100);
+
+        assert!(
+            at_the_low_rate * 2 < at_the_full_rate,
+            "{at_the_low_rate} bytes after {at_the_full_rate}"
+        );
     }
 
     #[test]

@@ -17,6 +17,8 @@ While it is connected, the app sends your head, hands and buttons to the PC, sho
 
 The Quest decompresses the video with its own video chip. Each picture comes with the head position the PC drew it for, and the Quest shifts the picture to where your head is now. That keeps the world still when you turn your head, also when a picture is late.
 
+When a video frame is lost on the way, the frames after it would smear, because each one builds on the one before. The Quest keeps showing the last good picture, still shifted to where your head is, and asks the PC for a complete one. It also reports five times a second how many frames were lost, so the PC can lower the video's bitrate.
+
 If the HMD never finds the PC, the network may be blocking messages to everyone. Then give it the PC's address in a file:
 
 ```

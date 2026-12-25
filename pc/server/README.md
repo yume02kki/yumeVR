@@ -13,6 +13,21 @@ keep up with the real size.
 
 While no game is running, the test picture is sent, always encoded on the processor.
 
+A game's picture is sent the moment the game finishes it. If the game takes longer than three
+frames, the last picture is sent again, so the menu keeps moving.
+
+## Video quality
+
+The HMD reports five times a second how many video frames were lost on the way (`quality.rs`).
+
+- After a report with lost frames, the bitrate drops to 70% of what it was, down to a tenth of
+  the full 50 Mbit a second.
+- After a report without lost frames, 2% of the full bitrate comes back. From 70% that takes
+  three seconds.
+- When the HMD asks for a complete picture, the next frame is one, at most every 150 ms.
+- The status line shows it: `quality: 70%, frames were lost`.
+- Only the graphics card's encoder changes its bitrate. The processor's encoder keeps its own.
+
 ## Sound and mic
 
 The server makes three sound devices with `pactl`, so it needs PipeWire or PulseAudio:

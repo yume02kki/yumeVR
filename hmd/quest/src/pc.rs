@@ -9,13 +9,18 @@ use std::time::Instant;
 use yume_common::Pose;
 use yume_net::{Connection, DEFAULT_UDP_PORT, NetError, SILENCE_LIMIT_NANOS};
 use yume_pairing::{HmdSide, Pin, StoredKey, random_bytes, read_keys, write_keys};
-use yume_protocol::{DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame};
+use yume_protocol::{
+    DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame, VideoReport,
+};
 
 const KEY_FILE: &str = "paired_pc";
 /// Put the PC's address in this file when the HMD can't find the PC by itself.
 const ADDRESS_FILE: &str = "pc.txt";
 const PATIENCE_NANOS: u64 = 10_000_000_000;
 const NANOS_BETWEEN_STATUS: u64 = 1_000_000_000;
+const NANOS_BETWEEN_VIDEO_REPORTS: u64 = 200_000_000;
+/// While the picture is broken, the PC hears about it this often.
+const NANOS_BETWEEN_ASKING_FOR_A_PICTURE: u64 = 50_000_000;
 const HEADS_REMEMBERED: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +59,12 @@ pub struct Pc {
     newest_delay_millis: Option<u64>,
     frames_this_second: u64,
     numbers: Numbers,
+    last_video_report_nanos: Option<u64>,
+    frames_since_the_report: u16,
+    frames_lost_since_the_report: u16,
+    /// A frame is lost when a newer one starts to arrive before all of its packets came.
+    frames_lost_at_the_last_look: u64,
+    wants_a_whole_picture: bool,
 }
 
 impl Pc {
@@ -85,6 +96,11 @@ impl Pc {
             newest_delay_millis: None,
             frames_this_second: 0,
             numbers: Numbers::default(),
+            last_video_report_nanos: None,
+            frames_since_the_report: 0,
+            frames_lost_since_the_report: 0,
+            frames_lost_at_the_last_look: 0,
+            wants_a_whole_picture: false,
         })
     }
 
@@ -139,6 +155,22 @@ impl Pc {
         std::mem::take(&mut self.video_frames)
     }
 
+    /// How many frames were lost on the way since this was last asked.
+    pub fn take_frames_lost(&mut self) -> u64 {
+        let lost_so_far = self.connection.incomplete_messages();
+        let newly_lost = lost_so_far.saturating_sub(self.frames_lost_at_the_last_look);
+        self.frames_lost_at_the_last_look = lost_so_far;
+        let counted = u16::try_from(newly_lost).unwrap_or(u16::MAX);
+        self.frames_lost_since_the_report =
+            self.frames_lost_since_the_report.saturating_add(counted);
+        newly_lost
+    }
+
+    /// A frame builds on the one before it, so after a lost one only a whole picture looks right.
+    pub fn want_a_whole_picture(&mut self, wanted: bool) {
+        self.wants_a_whole_picture = wanted;
+    }
+
     /// The PC says which head position a picture was drawn for, and we know when we sent it.
     pub fn a_picture_is_shown(&mut self, drawn_for: Pose) {
         let now = self.now();
@@ -161,7 +193,8 @@ impl Pc {
         }
         self.connection.send(&Message::Pose(*movement), now)?;
         self.remember_the_head(movement, now);
-        self.send_status_if_due(now)
+        self.send_status_if_due(now)?;
+        self.send_video_report_if_due(now)
     }
 
     fn now(&self) -> u64 {
@@ -206,6 +239,7 @@ impl Pc {
             Message::Vibration(vibration) => self.vibrations.push(vibration),
             Message::VideoFrame(frame) => {
                 self.frames_this_second += 1;
+                self.frames_since_the_report = self.frames_since_the_report.saturating_add(1);
                 self.video_frames.push((received.counter, frame));
             }
             _ => {}
@@ -286,6 +320,27 @@ impl Pc {
             name: self.hmd_name.clone(),
         };
         self.connection.send(&Message::DeviceStatus(status), now)
+    }
+}
+
+impl Pc {
+    fn send_video_report_if_due(&mut self, now: u64) -> Result<(), NetError> {
+        let wait = match self.wants_a_whole_picture {
+            true => NANOS_BETWEEN_ASKING_FOR_A_PICTURE,
+            false => NANOS_BETWEEN_VIDEO_REPORTS,
+        };
+        if let Some(last_report_nanos) = self.last_video_report_nanos
+            && now.saturating_sub(last_report_nanos) < wait
+        {
+            return Ok(());
+        }
+        self.last_video_report_nanos = Some(now);
+        let report = VideoReport {
+            frames_received: std::mem::take(&mut self.frames_since_the_report),
+            frames_lost: std::mem::take(&mut self.frames_lost_since_the_report),
+            wants_a_whole_picture: self.wants_a_whole_picture,
+        };
+        self.connection.send(&Message::VideoReport(report), now)
     }
 }
 

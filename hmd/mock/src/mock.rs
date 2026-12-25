@@ -6,10 +6,11 @@ use yume_audio::{AudioError, Sound};
 use yume_common::{ControllerState, HmdTime, Rotation};
 use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
 use yume_pairing::{HmdSide, Pin, StoredKey};
-use yume_protocol::{DeviceStatus, Message, PoseMessage, Received};
+use yume_protocol::{DeviceStatus, Message, PoseMessage, Received, VideoReport};
 use yume_video::{Decoder, Picture, VideoError};
 
 const NANOS_BETWEEN_POSES: u64 = 1_000_000_000 / POSES_PER_SECOND;
+const VIDEO_REPORTS_PER_SECOND: u64 = 5;
 
 #[derive(Debug)]
 pub enum MockError {
@@ -29,6 +30,8 @@ pub struct Mock {
     first_pose_time: Option<HmdTime>,
     newest_frame_counter: Option<u32>,
     newest_picture: Option<Picture>,
+    frames_since_the_report: u16,
+    frames_lost_at_the_last_report: u64,
     pictures_shown: u64,
     broken_frames: u64,
     vibrations: u64,
@@ -65,6 +68,8 @@ impl Mock {
             first_pose_time: None,
             newest_frame_counter: None,
             newest_picture: None,
+            frames_since_the_report: 0,
+            frames_lost_at_the_last_report: 0,
             pictures_shown: 0,
             broken_frames: 0,
             vibrations: 0,
@@ -262,6 +267,7 @@ impl Mock {
             return;
         }
         self.newest_frame_counter = Some(received.counter);
+        self.frames_since_the_report = self.frames_since_the_report.saturating_add(1);
         match self.decoder.decode(&frame.h264) {
             Ok(Some(picture)) => {
                 self.newest_picture = Some(picture);
@@ -290,6 +296,20 @@ impl Mock {
             name: String::from("yume-mock"),
         };
         let message = Message::DeviceStatus(status);
+        self.connection.send(&message, now.as_nanos())
+    }
+
+    /// Like a real HMD, it asks for a whole picture after a frame was lost on the way.
+    fn send_video_report(&mut self, now: HmdTime) -> Result<(), NetError> {
+        let lost_so_far = self.connection.incomplete_messages();
+        let newly_lost = lost_so_far.saturating_sub(self.frames_lost_at_the_last_report);
+        self.frames_lost_at_the_last_report = lost_so_far;
+        let report = VideoReport {
+            frames_received: std::mem::take(&mut self.frames_since_the_report),
+            frames_lost: u16::try_from(newly_lost).unwrap_or(u16::MAX),
+            wants_a_whole_picture: newly_lost > 0,
+        };
+        let message = Message::VideoReport(report);
         self.connection.send(&message, now.as_nanos())
     }
 
@@ -335,6 +355,12 @@ impl Mock {
         self.connection.send(&Message::Pose(pose), now.as_nanos())?;
         if self.poses_sent.is_multiple_of(POSES_PER_SECOND) {
             self.send_device_status(now)?;
+        }
+        if self
+            .poses_sent
+            .is_multiple_of(POSES_PER_SECOND / VIDEO_REPORTS_PER_SECOND)
+        {
+            self.send_video_report(now)?;
         }
         self.poses_sent += 1;
         if self.first_pose_time.is_none() {

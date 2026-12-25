@@ -1,6 +1,6 @@
 use crate::{
     BodyError, Bye, Config, DeviceStatus, Hello, MessageType, PairAnswer, PairResult, PairStart,
-    Pong, PoseMessage, Ready, SessionAnswer, SessionStart, Vibration, VideoFrame,
+    Pong, PoseMessage, Ready, SessionAnswer, SessionStart, Vibration, VideoFrame, VideoReport,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +26,7 @@ pub enum Message {
     PairResult(PairResult),
     SessionStart(SessionStart),
     SessionAnswer(SessionAnswer),
+    VideoReport(VideoReport),
     Sealed {
         message_type: MessageType,
         sealed_body: Vec<u8>,
@@ -52,6 +53,7 @@ impl Message {
             Message::PairResult(_) => MessageType::PairResult,
             Message::SessionStart(_) => MessageType::SessionStart,
             Message::SessionAnswer(_) => MessageType::SessionAnswer,
+            Message::VideoReport(_) => MessageType::VideoReport,
             Message::Sealed { message_type, .. } => *message_type,
         }
     }
@@ -79,6 +81,7 @@ impl Message {
             Message::PairResult(result) => result.to_bytes(),
             Message::SessionStart(start) => start.to_bytes(),
             Message::SessionAnswer(answer) => answer.to_bytes(),
+            Message::VideoReport(report) => report.to_bytes().to_vec(),
             Message::Sealed { sealed_body, .. } => sealed_body.clone(),
         }
     }
@@ -106,6 +109,7 @@ impl Message {
             MessageType::PairResult => Message::PairResult(PairResult::from_bytes(body)?),
             MessageType::SessionStart => Message::SessionStart(SessionStart::from_bytes(body)?),
             MessageType::SessionAnswer => Message::SessionAnswer(SessionAnswer::from_bytes(body)?),
+            MessageType::VideoReport => Message::VideoReport(VideoReport::from_bytes(body)?),
         };
         Ok(message)
     }

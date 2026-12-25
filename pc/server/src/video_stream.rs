@@ -1,7 +1,8 @@
+use crate::quality::Quality;
 use crate::test_picture::test_picture;
 use std::time::Instant;
 use yume_common::{PcTime, Pose};
-use yume_protocol::VideoFrame;
+use yume_protocol::{VideoFrame, VideoReport};
 use yume_video::{CardEncoder, EncodedFrame, Encoder, EncoderSettings, Picture, VideoError};
 
 pub const FRAMES_PER_SECOND: u64 = 90;
@@ -11,6 +12,9 @@ const NANOS_BETWEEN_FRAMES: u64 = 1_000_000_000 / FRAMES_PER_SECOND;
 const SHORTEST_NANOS_BETWEEN_GAME_FRAMES: u64 = NANOS_BETWEEN_FRAMES / 2;
 /// A game that takes longer than this for a frame is shown again as it was, so the menu keeps moving.
 const LONGEST_NANOS_WITHOUT_A_FRAME: u64 = 3 * NANOS_BETWEEN_FRAMES;
+
+/// The HMD asks again while it waits, and a whole picture is big, so one is sent at most this often.
+const SHORTEST_NANOS_BETWEEN_PICTURES_ASKED_FOR: u64 = 150_000_000;
 
 const SETTINGS: EncoderSettings = EncoderSettings {
     bits_per_second: 5_000_000,
@@ -38,6 +42,7 @@ pub struct VideoStatus {
     pub draw_nanos: u64,
     pub encode_nanos: u64,
     pub send_nanos: u64,
+    pub quality: Quality,
 }
 
 pub struct VideoStream {
@@ -46,6 +51,7 @@ pub struct VideoStream {
     last_source: Source,
     next_frame_due: PcTime,
     newest_frame_made: Option<PcTime>,
+    whole_picture_asked_for: Option<PcTime>,
     status: VideoStatus,
 }
 
@@ -57,11 +63,13 @@ impl VideoStream {
             last_source: Source::Pictures,
             next_frame_due: PcTime::from_nanos(0),
             newest_frame_made: None,
+            whole_picture_asked_for: None,
             status: VideoStatus {
                 frames_sent: 0,
                 draw_nanos: 0,
                 encode_nanos: 0,
                 send_nanos: 0,
+                quality: Quality::FULL,
             },
         })
     }
@@ -76,6 +84,30 @@ impl VideoStream {
 
     pub fn stop_using_the_card_encoder(&mut self) {
         self.card_encoder = None;
+    }
+
+    /// The software encoder keeps its rate: it only makes the small picture for the pretend HMD.
+    pub fn hear(&mut self, report: VideoReport, now: PcTime) {
+        let quality = self.status.quality.after(report);
+        self.status.quality = quality;
+        if let Some(card_encoder) = &mut self.card_encoder {
+            card_encoder
+                .set_bits_per_second(quality.bits_per_second(CARD_SETTINGS.bits_per_second));
+        }
+        if report.wants_a_whole_picture && self.may_send_a_whole_picture(now) {
+            self.whole_picture_asked_for = Some(now);
+            self.request_keyframe();
+        }
+    }
+
+    fn may_send_a_whole_picture(&self, now: PcTime) -> bool {
+        match self.whole_picture_asked_for {
+            Some(asked) => {
+                let since = now.as_nanos().saturating_sub(asked.as_nanos());
+                since >= SHORTEST_NANOS_BETWEEN_PICTURES_ASKED_FOR
+            }
+            None => true,
+        }
     }
 
     pub fn request_keyframe(&mut self) {
@@ -219,6 +251,47 @@ mod tests {
 
         assert!(!stream.is_time_for_a_frame(at(much_later + 1)));
         assert!(stream.is_time_for_a_frame(at(much_later + NANOS_BETWEEN_FRAMES)));
+    }
+
+    fn report(frames_lost: u16, wants_a_whole_picture: bool) -> VideoReport {
+        VideoReport {
+            frames_received: 18,
+            frames_lost,
+            wants_a_whole_picture,
+        }
+    }
+
+    fn is_whole_picture(frame: &VideoFrame) -> bool {
+        let decoded = Decoder::new().unwrap().decode(&frame.h264);
+        matches!(decoded, Ok(Some(_)))
+    }
+
+    #[test]
+    fn a_report_with_lost_frames_lowers_the_quality() {
+        let mut stream = VideoStream::new().unwrap();
+
+        stream.hear(report(2, false), at(0));
+
+        assert_eq!(stream.status().quality.percent, 70);
+    }
+
+    #[test]
+    fn an_hmd_that_asks_gets_a_whole_picture_but_not_every_time_it_asks() {
+        let mut stream = VideoStream::new().unwrap();
+        stream.next_frame(Pose::IDENTITY, at(0)).unwrap();
+        stream.next_frame(Pose::IDENTITY, at(1)).unwrap();
+
+        stream.hear(report(1, true), at(2));
+        let asked_for = stream.next_frame(Pose::IDENTITY, at(3)).unwrap();
+        stream.hear(report(0, true), at(4));
+        let too_soon = stream.next_frame(Pose::IDENTITY, at(5)).unwrap();
+        let later = SHORTEST_NANOS_BETWEEN_PICTURES_ASKED_FOR + 2;
+        stream.hear(report(0, true), at(later));
+        let asked_for_again = stream.next_frame(Pose::IDENTITY, at(later + 1)).unwrap();
+
+        assert!(is_whole_picture(&asked_for));
+        assert!(!is_whole_picture(&too_soon));
+        assert!(is_whole_picture(&asked_for_again));
     }
 
     #[test]

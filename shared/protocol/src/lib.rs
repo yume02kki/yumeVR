@@ -21,6 +21,7 @@ mod ready;
 mod vibration;
 mod video_format;
 mod video_frame;
+mod video_report;
 
 pub use assembler::{Assembler, PacketError, Received};
 pub use body_error::BodyError;
@@ -45,3 +46,4 @@ pub use ready::{READY_SIZE, Ready};
 pub use vibration::{VIBRATION_SIZE, Vibration};
 pub use video_format::VideoFormat;
 pub use video_frame::VideoFrame;
+pub use video_report::VideoReport;

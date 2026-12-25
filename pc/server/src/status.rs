@@ -1,3 +1,4 @@
+use crate::quality::QualityReason;
 use crate::sound::SoundStatus;
 use crate::video_stream::VideoStatus;
 use yume_common::Pose;
@@ -45,12 +46,18 @@ pub fn status_line(status: &Status) -> String {
 }
 
 fn video_part(video: &VideoStatus) -> String {
+    let why = match video.quality.reason {
+        QualityReason::NothingWasLost => "nothing was lost",
+        QualityReason::FramesWereLost => "frames were lost",
+        QualityReason::ComingBack => "coming back",
+    };
     format!(
-        " | frames sent: {} | draw: {:.2} ms, encode: {:.2} ms, send: {:.2} ms",
+        " | frames sent: {} | draw: {:.2} ms, encode: {:.2} ms, send: {:.2} ms | quality: {}%, {why}",
         video.frames_sent,
         millis(video.draw_nanos),
         millis(video.encode_nanos),
         millis(video.send_nanos),
+        video.quality.percent,
     )
 }
 
@@ -68,9 +75,10 @@ fn millis(nanos: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quality::Quality;
     use yume_common::{Position, Rotation};
 
-    const NO_VIDEO_YET: &str = " | frames sent: 0 | draw: 0.00 ms, encode: 0.00 ms, send: 0.00 ms | sound sent: 0 | mic received: 0, gaps covered: 0";
+    const NO_VIDEO_YET: &str = " | frames sent: 0 | draw: 0.00 ms, encode: 0.00 ms, send: 0.00 ms | quality: 100%, nothing was lost | sound sent: 0 | mic received: 0, gaps covered: 0";
 
     const CONNECTED: Status = Status {
         hmd_connected: true,
@@ -82,6 +90,7 @@ mod tests {
             draw_nanos: 0,
             encode_nanos: 0,
             send_nanos: 0,
+            quality: Quality::FULL,
         },
         sound: SoundStatus {
             game_pieces_sent: 0,
@@ -147,13 +156,14 @@ mod tests {
                 draw_nanos: 1_500_000,
                 encode_nanos: 3_250_000,
                 send_nanos: 40_000,
+                quality: Quality::FULL,
             },
             ..CONNECTED
         };
 
         assert_eq!(
             status_line(&status),
-            "HMD: connected | head: not tracked | frames sent: 180 | draw: 1.50 ms, encode: 3.25 ms, send: 0.04 ms | sound sent: 0 | mic received: 0, gaps covered: 0"
+            "HMD: connected | head: not tracked | frames sent: 180 | draw: 1.50 ms, encode: 3.25 ms, send: 0.04 ms | quality: 100%, nothing was lost | sound sent: 0 | mic received: 0, gaps covered: 0"
         );
     }
 

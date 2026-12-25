@@ -121,6 +121,7 @@ impl Scene {
 
     fn show_the_game(&mut self, gl: &glow::Context) -> Result<(), Box<dyn Error>> {
         let frames = self.pc.take_video_frames();
+        let frames_lost = self.pc.take_frames_lost();
         if self.pc.status() != PcStatus::Connected {
             self.game.clear();
             return Ok(());
@@ -128,9 +129,14 @@ impl Scene {
         let Some(decoder) = &mut self.decoder else {
             return Ok(());
         };
+        if frames_lost > 0 {
+            decoder.a_frame_was_lost();
+        }
         for (counter, frame) in frames {
             decoder.add(counter, frame)?;
         }
+        self.pc
+            .want_a_whole_picture(decoder.wants_a_whole_picture());
         if let Some(picture) = decoder.newest_picture()? {
             self.pc.a_picture_is_shown(picture.head);
             self.game.show(gl, picture)?;

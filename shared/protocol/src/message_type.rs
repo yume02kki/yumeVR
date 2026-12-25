@@ -17,6 +17,7 @@ pub enum MessageType {
     PairResult = 15,
     SessionStart = 16,
     SessionAnswer = 17,
+    VideoReport = 18,
 }
 
 impl MessageType {
@@ -54,6 +55,7 @@ impl MessageType {
             15 => Some(MessageType::PairResult),
             16 => Some(MessageType::SessionStart),
             17 => Some(MessageType::SessionAnswer),
+            18 => Some(MessageType::VideoReport),
             _ => None,
         }
     }
@@ -65,7 +67,7 @@ mod tests {
 
     #[test]
     fn every_number_from_the_protocol_table_round_trips() {
-        for byte in 1..=17 {
+        for byte in 1..=18 {
             let message_type = MessageType::from_byte(byte).unwrap();
 
             assert_eq!(message_type.to_byte(), byte);
@@ -75,7 +77,7 @@ mod tests {
     #[test]
     fn numbers_outside_the_table_are_refused() {
         assert_eq!(MessageType::from_byte(0), None);
-        assert_eq!(MessageType::from_byte(18), None);
+        assert_eq!(MessageType::from_byte(19), None);
         assert_eq!(MessageType::from_byte(255), None);
     }
 
