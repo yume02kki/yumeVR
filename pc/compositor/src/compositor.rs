@@ -5,7 +5,7 @@
 
 use crate::layout::{Area, area_for_view, is_inside, without_alpha};
 use ash::vk;
-use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
 const RGBA_SRGB: u32 = 43;
 const BGRA_SRGB: u32 = 50;
@@ -57,6 +57,16 @@ pub struct SourceImages {
     pub files: Vec<OwnedFd>,
 }
 
+pub struct SharedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub vulkan_format: u32,
+    pub memory_size: u64,
+    pub memory_type: u32,
+    pub card: [u8; 16],
+    pub file: OwnedFd,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceView {
     pub swapchain: SwapchainKey,
@@ -79,6 +89,9 @@ pub struct Compositor {
     height: u32,
     frame: vk::Image,
     frame_memory: vk::DeviceMemory,
+    frame_memory_size: u64,
+    frame_memory_type: u32,
+    frame_is_with_the_encoder: bool,
     readback: vk::Buffer,
     readback_memory: vk::DeviceMemory,
     swapchains: Vec<Imported>,
@@ -90,6 +103,12 @@ struct Imported {
     height: u32,
     images: Vec<vk::Image>,
     memories: Vec<vk::DeviceMemory>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Bytes,
+    Encoder,
 }
 
 struct Blit {
@@ -143,6 +162,9 @@ impl Compositor {
             height,
             frame: vk::Image::null(),
             frame_memory: vk::DeviceMemory::null(),
+            frame_memory_size: 0,
+            frame_memory_type: 0,
+            frame_is_with_the_encoder: false,
             readback: vk::Buffer::null(),
             readback_memory: vk::DeviceMemory::null(),
             swapchains: Vec::new(),
@@ -201,12 +223,48 @@ impl Compositor {
     }
 
     pub fn merge(&mut self, views: &[SourceView]) -> Result<Vec<u8>, CompositorError> {
+        self.merge_and_wait(views, Output::Bytes)?;
+        self.read_frame()
+    }
+
+    pub fn merge_for_the_encoder(&mut self, views: &[SourceView]) -> Result<(), CompositorError> {
+        self.merge_and_wait(views, Output::Encoder)
+    }
+
+    pub fn share_frame(&self) -> Result<SharedFrame, CompositorError> {
+        let export_info = vk::MemoryGetFdInfoKHR::default()
+            .memory(self.frame_memory)
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        let exporter = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);
+        let file = unsafe { exporter.get_memory_fd(&export_info) }?;
+        let mut id = vk::PhysicalDeviceIDProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+        unsafe {
+            self.instance
+                .get_physical_device_properties2(self.physical_device, &mut properties)
+        };
+        Ok(SharedFrame {
+            width: self.width,
+            height: self.height,
+            vulkan_format: RGBA_SRGB,
+            memory_size: self.frame_memory_size,
+            memory_type: self.frame_memory_type,
+            card: id.device_uuid,
+            file: unsafe { OwnedFd::from_raw_fd(file) },
+        })
+    }
+
+    fn merge_and_wait(
+        &mut self,
+        views: &[SourceView],
+        output: Output,
+    ) -> Result<(), CompositorError> {
         let mut blits = Vec::new();
         for (index, view) in views.iter().enumerate() {
             let to = area_for_view(index as u32, views.len() as u32, self.width, self.height);
             blits.push(self.blit_for(view, to)?);
         }
-        self.record(&blits)?;
+        self.record(&blits, output)?;
         let command_list = [self.commands];
         let submit = vk::SubmitInfo::default().command_buffers(&command_list);
         unsafe {
@@ -214,7 +272,8 @@ impl Compositor {
                 .queue_submit(self.queue, &[submit], vk::Fence::null())?;
             self.device.queue_wait_idle(self.queue)?;
         }
-        self.read_frame()
+        self.frame_is_with_the_encoder = output == Output::Encoder;
+        Ok(())
     }
 
     fn blit_for(&self, view: &SourceView, to: Area) -> Result<Blit, CompositorError> {
@@ -244,7 +303,7 @@ impl Compositor {
         })
     }
 
-    fn record(&self, blits: &[Blit]) -> Result<(), CompositorError> {
+    fn record(&self, blits: &[Blit], output: Output) -> Result<(), CompositorError> {
         let mut sources: Vec<vk::Image> = Vec::new();
         for blit in blits {
             if !sources.contains(&blit.image) {
@@ -253,14 +312,21 @@ impl Compositor {
         }
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        let frame_to_draw_into = self.frame_change(
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-        );
-        let frame_to_read_from = self.frame_change(
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-        );
+        let drawn_into = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let read_from = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let mut frame_to_draw_into = self.frame_change(vk::ImageLayout::UNDEFINED, drawn_into);
+        if self.frame_is_with_the_encoder {
+            frame_to_draw_into = self
+                .frame_change(read_from, drawn_into)
+                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                .dst_queue_family_index(self.queue_family);
+        }
+        let mut frame_to_read_from = self.frame_change(drawn_into, read_from);
+        if output == Output::Encoder {
+            frame_to_read_from = frame_to_read_from
+                .src_queue_family_index(self.queue_family)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL);
+        }
         let mut take_from_the_game = Vec::new();
         let mut give_back_to_the_game = Vec::new();
         for source in &sources {
@@ -294,13 +360,15 @@ impl Compositor {
             }
             self.change(&give_back_to_the_game);
             self.change(&[frame_to_read_from]);
-            self.device.cmd_copy_image_to_buffer(
-                self.commands,
-                self.frame,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                self.readback,
-                &[self.whole_frame_copy()],
-            );
+            if output == Output::Bytes {
+                self.device.cmd_copy_image_to_buffer(
+                    self.commands,
+                    self.frame,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    self.readback,
+                    &[self.whole_frame_copy()],
+                );
+            }
             self.device.end_command_buffer(self.commands)?;
         }
         Ok(())
@@ -374,12 +442,31 @@ impl Compositor {
     }
 
     fn create_frame(&mut self) -> Result<(), CompositorError> {
-        let usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
-        let image_info = image_info(self.width, self.height, RGBA_SRGB, usage);
+        let usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::TRANSFER_SRC;
+        let mut shared_info = vk::ExternalMemoryImageCreateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        let image_info = image_info(self.width, self.height, RGBA_SRGB, usage)
+            .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
+            .push_next(&mut shared_info);
         self.frame = unsafe { self.device.create_image(&image_info, None) }?;
         let needs = unsafe { self.device.get_image_memory_requirements(self.frame) };
         let wanted = vk::MemoryPropertyFlags::DEVICE_LOCAL;
-        self.frame_memory = self.allocate(needs, wanted)?;
+        let Some(memory_type) = self.memory_type_for(needs, wanted) else {
+            return Err(CompositorError::NoGraphicsCard);
+        };
+        let mut export_info = vk::ExportMemoryAllocateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        let mut only_for_this_image = vk::MemoryDedicatedAllocateInfo::default().image(self.frame);
+        let memory_info = vk::MemoryAllocateInfo::default()
+            .push_next(&mut export_info)
+            .push_next(&mut only_for_this_image)
+            .allocation_size(needs.size)
+            .memory_type_index(memory_type);
+        self.frame_memory = unsafe { self.device.allocate_memory(&memory_info, None) }?;
+        self.frame_memory_size = needs.size;
+        self.frame_memory_type = memory_type;
         unsafe {
             self.device
                 .bind_image_memory(self.frame, self.frame_memory, 0)
@@ -413,6 +500,20 @@ impl Compositor {
         needs: vk::MemoryRequirements,
         wanted: vk::MemoryPropertyFlags,
     ) -> Result<vk::DeviceMemory, CompositorError> {
+        let Some(memory_type) = self.memory_type_for(needs, wanted) else {
+            return Err(CompositorError::NoGraphicsCard);
+        };
+        let memory_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(needs.size)
+            .memory_type_index(memory_type);
+        Ok(unsafe { self.device.allocate_memory(&memory_info, None) }?)
+    }
+
+    fn memory_type_for(
+        &self,
+        needs: vk::MemoryRequirements,
+        wanted: vk::MemoryPropertyFlags,
+    ) -> Option<u32> {
         let memory = unsafe {
             self.instance
                 .get_physical_device_memory_properties(self.physical_device)
@@ -421,13 +522,10 @@ impl Compositor {
             let is_allowed = needs.memory_type_bits & (1 << index) != 0;
             let flags = memory.memory_types[index as usize].property_flags;
             if is_allowed && flags.contains(wanted) {
-                let memory_info = vk::MemoryAllocateInfo::default()
-                    .allocation_size(needs.size)
-                    .memory_type_index(index);
-                return Ok(unsafe { self.device.allocate_memory(&memory_info, None) }?);
+                return Some(index);
             }
         }
-        Err(CompositorError::NoGraphicsCard)
+        None
     }
 
     fn import(&self, imported: &mut Imported, source: SourceImages) -> Result<(), CompositorError> {

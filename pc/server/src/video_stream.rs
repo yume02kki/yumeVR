@@ -2,7 +2,7 @@ use crate::test_picture::test_picture;
 use std::time::Instant;
 use yume_common::{PcTime, Pose};
 use yume_protocol::VideoFrame;
-use yume_video::{Encoder, EncoderSettings, Picture, VideoError};
+use yume_video::{CardEncoder, EncodedFrame, Encoder, EncoderSettings, Picture, VideoError};
 
 pub const FRAMES_PER_SECOND: u64 = 90;
 
@@ -14,6 +14,20 @@ const SETTINGS: EncoderSettings = EncoderSettings {
     frames_between_keyframes: FRAMES_PER_SECOND as u32,
 };
 
+pub const HMD_PICTURE_WIDTH: u32 = 3664;
+pub const HMD_PICTURE_HEIGHT: u32 = 1920;
+pub const CARD_SETTINGS: EncoderSettings = EncoderSettings {
+    bits_per_second: 50_000_000,
+    frames_per_second: FRAMES_PER_SECOND as f32,
+    frames_between_keyframes: FRAMES_PER_SECOND as u32 * 2,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Pictures,
+    TheCard,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoStatus {
     pub frames_sent: u64,
@@ -24,6 +38,8 @@ pub struct VideoStatus {
 
 pub struct VideoStream {
     encoder: Encoder,
+    card_encoder: Option<CardEncoder>,
+    last_source: Source,
     next_frame_due: PcTime,
     status: VideoStatus,
 }
@@ -32,6 +48,8 @@ impl VideoStream {
     pub fn new() -> Result<VideoStream, VideoError> {
         Ok(VideoStream {
             encoder: Encoder::new(SETTINGS)?,
+            card_encoder: None,
+            last_source: Source::Pictures,
             next_frame_due: PcTime::from_nanos(0),
             status: VideoStatus {
                 frames_sent: 0,
@@ -46,8 +64,19 @@ impl VideoStream {
         self.status
     }
 
+    pub fn use_card_encoder(&mut self, card_encoder: CardEncoder) {
+        self.card_encoder = Some(card_encoder);
+    }
+
+    pub fn stop_using_the_card_encoder(&mut self) {
+        self.card_encoder = None;
+    }
+
     pub fn request_keyframe(&mut self) {
         self.encoder.request_keyframe();
+        if let Some(card_encoder) = &mut self.card_encoder {
+            card_encoder.request_keyframe();
+        }
     }
 
     pub fn is_time_for_a_frame(&self, now: PcTime) -> bool {
@@ -68,15 +97,49 @@ impl VideoStream {
         draw_nanos: u64,
         now: PcTime,
     ) -> Result<VideoFrame, VideoError> {
+        if self.last_source != Source::Pictures {
+            self.encoder.request_keyframe();
+        }
+        self.last_source = Source::Pictures;
         let encode_started = Instant::now();
         let encoded = self.encoder.encode(picture)?;
+        Ok(self.finish_frame(encoded, head, draw_nanos, encode_started, now))
+    }
+
+    pub fn encode_card_frame(
+        &mut self,
+        head: Pose,
+        draw_nanos: u64,
+        now: PcTime,
+    ) -> Result<VideoFrame, VideoError> {
+        let Some(card_encoder) = &mut self.card_encoder else {
+            let why = String::from("there is no card encoder");
+            return Err(VideoError::NoCardEncoder(why));
+        };
+        if self.last_source != Source::TheCard {
+            card_encoder.request_keyframe();
+        }
+        self.last_source = Source::TheCard;
+        let encode_started = Instant::now();
+        let encoded = card_encoder.encode_card_picture()?;
+        Ok(self.finish_frame(encoded, head, draw_nanos, encode_started, now))
+    }
+
+    fn finish_frame(
+        &mut self,
+        encoded: EncodedFrame,
+        head: Pose,
+        draw_nanos: u64,
+        encode_started: Instant,
+        now: PcTime,
+    ) -> VideoFrame {
         self.status.draw_nanos = draw_nanos;
         self.status.encode_nanos = nanos_between(encode_started, Instant::now());
         self.plan_the_frame_after(now);
-        Ok(VideoFrame {
+        VideoFrame {
             head_pose: head,
             h264: encoded.h264,
-        })
+        }
     }
 
     pub fn note_frame_sent(&mut self, send_nanos: u64) {
@@ -173,5 +236,72 @@ mod tests {
 
         let decoded = Decoder::new().unwrap().decode(&frame.h264).unwrap();
         assert!(decoded.is_some());
+    }
+
+    fn card_picture_of(compositor: &yume_compositor::Compositor) -> yume_video::CardPicture {
+        let frame = compositor.share_frame().unwrap();
+        yume_video::CardPicture {
+            width: frame.width,
+            height: frame.height,
+            vulkan_format: frame.vulkan_format,
+            memory_size: frame.memory_size,
+            memory_type: frame.memory_type,
+            card: frame.card,
+            file: frame.file,
+        }
+    }
+
+    #[test]
+    fn a_frame_merged_on_the_card_is_encoded_there_and_can_be_decoded() {
+        const WIDTH: usize = 640;
+        const HEIGHT: usize = 368;
+        let Ok(mut compositor) = yume_compositor::Compositor::new(WIDTH as u32, HEIGHT as u32)
+        else {
+            println!("skipped: Vulkan did not start");
+            return;
+        };
+        let picture = card_picture_of(&compositor);
+        let card_encoder = match CardEncoder::for_card_picture(CARD_SETTINGS, picture) {
+            Ok(card_encoder) => card_encoder,
+            Err(error) => {
+                println!("skipped: {error:?}");
+                return;
+            }
+        };
+        let mut stream = VideoStream::new().unwrap();
+        stream.use_card_encoder(card_encoder);
+        let mut decoder = Decoder::new().unwrap();
+        let black = Picture::new(WIDTH, HEIGHT, vec![0; WIDTH * HEIGHT * 3]).unwrap();
+
+        for frame_number in 0..3 {
+            compositor.merge_for_the_encoder(&[]).unwrap();
+            let now = at(frame_number * NANOS_BETWEEN_FRAMES);
+            let frame = stream.encode_card_frame(Pose::IDENTITY, 0, now).unwrap();
+            let decoded = decoder.decode(&frame.h264).unwrap().unwrap();
+
+            assert!(black.average_difference(&decoded).unwrap() < 2.0);
+        }
+    }
+
+    #[test]
+    fn switching_between_the_card_and_pictures_starts_with_a_keyframe() {
+        let mut stream = VideoStream::new().unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        stream.next_frame(Pose::IDENTITY, at(0)).unwrap();
+        stream.next_frame(Pose::IDENTITY, at(1)).unwrap();
+        stream.last_source = Source::TheCard;
+
+        let frame = stream.next_frame(Pose::IDENTITY, at(2)).unwrap();
+
+        assert!(decoder.decode(&frame.h264).unwrap().is_some());
+    }
+
+    #[test]
+    fn without_a_card_encoder_a_card_frame_is_refused() {
+        let mut stream = VideoStream::new().unwrap();
+
+        let outcome = stream.encode_card_frame(Pose::IDENTITY, 0, at(0));
+
+        assert!(matches!(outcome, Err(VideoError::NoCardEncoder(_))));
     }
 }

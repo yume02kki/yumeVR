@@ -163,12 +163,11 @@ impl Drop for Card {
 
 fn choose(instance: &ash::Instance, wanted_card: Option<[u8; 16]>) -> Result<Choice, VideoError> {
     let physical_devices = unsafe { instance.enumerate_physical_devices() }?;
-    let mut why_not = String::from("there is no graphics card");
+    let mut why_not = String::from("the graphics card was not found");
     for physical_device in physical_devices {
         if let Some(wanted) = wanted_card
             && card_id(instance, physical_device) != wanted
         {
-            why_not = String::from("the picture is on a card that cannot encode");
             continue;
         }
         if !has_the_encoder(instance, physical_device)? {

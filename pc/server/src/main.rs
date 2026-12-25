@@ -8,17 +8,20 @@ use server::{Server, ServerError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
+use video_stream::{CARD_SETTINGS, HMD_PICTURE_HEIGHT, HMD_PICTURE_WIDTH};
 use yume_common::PcTime;
 use yume_compositor::Compositor;
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, DEFAULT_UDP_PORT, UdpLink};
+use yume_video::{CardEncoder, CardPicture, VideoError};
 
 const STEP_PAUSE: Duration = Duration::from_millis(1);
 const STATUS_INTERVAL_NANOS: u64 = 1_000_000_000;
+const SOFTWARE: &str = "software";
 
 fn main() {
     let Some(port) = port_from_arguments() else {
-        println!("usage: yume-server [port]");
+        println!("usage: yume-server [port] [software]");
         return;
     };
     let link = match UdpLink::listen(port) {
@@ -35,10 +38,7 @@ fn main() {
             return;
         }
     };
-    match Compositor::new(PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32) {
-        Ok(compositor) => server.show_games_with(compositor),
-        Err(error) => println!("games will not be shown, because Vulkan did not start: {error:?}"),
-    }
+    show_games(&mut server);
     let socket_path = default_socket_path();
     let ipc = match IpcServer::listen(&socket_path) {
         Ok(ipc) => ipc,
@@ -55,8 +55,67 @@ fn main() {
     run(server, ipc);
 }
 
+fn show_games(server: &mut Server) {
+    let on_the_card = if software_was_asked_for() {
+        Err(String::from("yume-server was started with \"software\""))
+    } else {
+        compositor_and_card_encoder()
+    };
+    match on_the_card {
+        Ok((compositor, card_encoder)) => {
+            println!(
+                "games are encoded on the graphics card at {HMD_PICTURE_WIDTH}x{HMD_PICTURE_HEIGHT}"
+            );
+            server.show_games_on_the_card(compositor, card_encoder);
+            return;
+        }
+        Err(why) => println!("the graphics card's encoder is not used: {why}"),
+    }
+    match Compositor::new(PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32) {
+        Ok(compositor) => {
+            println!("games are encoded on the processor at {PICTURE_WIDTH}x{PICTURE_HEIGHT}");
+            server.show_games_with(compositor);
+        }
+        Err(error) => println!("games will not be shown, because Vulkan did not start: {error:?}"),
+    }
+}
+
+fn compositor_and_card_encoder() -> Result<(Compositor, CardEncoder), String> {
+    let compositor = match Compositor::new(HMD_PICTURE_WIDTH, HMD_PICTURE_HEIGHT) {
+        Ok(compositor) => compositor,
+        Err(error) => return Err(format!("Vulkan did not start: {error:?}")),
+    };
+    let frame = match compositor.share_frame() {
+        Ok(frame) => frame,
+        Err(error) => return Err(format!("the frame could not be shared: {error:?}")),
+    };
+    let picture = CardPicture {
+        width: frame.width,
+        height: frame.height,
+        vulkan_format: frame.vulkan_format,
+        memory_size: frame.memory_size,
+        memory_type: frame.memory_type,
+        card: frame.card,
+        file: frame.file,
+    };
+    match CardEncoder::for_card_picture(CARD_SETTINGS, picture) {
+        Ok(card_encoder) => Ok((compositor, card_encoder)),
+        Err(VideoError::NoCardEncoder(why)) => Err(why),
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+fn software_was_asked_for() -> bool {
+    std::env::args()
+        .skip(1)
+        .any(|argument| argument == SOFTWARE)
+}
+
 fn port_from_arguments() -> Option<u16> {
-    match std::env::args().nth(1) {
+    let mut others = std::env::args()
+        .skip(1)
+        .filter(|argument| argument != SOFTWARE);
+    match others.next() {
         Some(argument) => argument.parse().ok(),
         None => Some(DEFAULT_UDP_PORT),
     }

@@ -3,10 +3,14 @@
 //! wrong descriptor is refused by Vulkan, not used.
 
 use crate::card::Card;
-use crate::h264_numbers::{
-    CodedSize, FrameCounter, FrameNumbers, LOG2_MOST_FRAME_NUMBERS_MINUS_4,
-    LOG2_MOST_PICTURE_ORDERS_MINUS_4, level_for,
+use crate::card_images::{
+    Owned, change, fill, layers, layout_change, one_layer, plain_image_info, source_info, view_info,
 };
+use crate::h264_headers::{
+    colour_description, picture_parameters, reference_info, reference_lists, sequence_parameters,
+    slice_header, std_picture_info,
+};
+use crate::h264_numbers::{CodedSize, FrameCounter, FrameNumbers, level_for};
 use crate::{EncodedFrame, EncoderSettings, Picture, VideoError};
 use ash::vk;
 use ash::vk::native as h264;
@@ -18,13 +22,8 @@ const BITSTREAM_BYTES: u64 = 8 * 1024 * 1024;
 const REFERENCE_PICTURES: usize = 2;
 const QUALITY_WITHOUT_RATE_CONTROL: i32 = 26;
 const VIRTUAL_BUFFER_MILLIS: u32 = 200;
-const NO_REFERENCE: u8 = 0xFF;
-const SRGB_PRIMARIES: u8 = 1;
-const SRGB_CURVE: u8 = 13;
-const BT601_MATRIX: u8 = 6;
 const CONVERTER: &[u8] = include_bytes!("../shaders/rgb_to_yuv.spv");
 const CONVERTER_BLOCK: u32 = 16;
-const ALL_COMMANDS: vk::PipelineStageFlags = vk::PipelineStageFlags::ALL_COMMANDS;
 
 pub struct CardPicture {
     pub width: u32,
@@ -34,13 +33,6 @@ pub struct CardPicture {
     pub memory_type: u32,
     pub card: [u8; 16],
     pub file: OwnedFd,
-}
-
-#[derive(Default)]
-struct Owned {
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    view: vk::ImageView,
 }
 
 #[derive(Default)]
@@ -1064,225 +1056,6 @@ fn rate_control<'a>(
             .initial_virtual_buffer_size_in_ms(VIRTUAL_BUFFER_MILLIS / 2);
     }
     rate
-}
-
-fn sequence_parameters(size: CodedSize) -> h264::StdVideoH264SequenceParameterSet {
-    let mut sequence: h264::StdVideoH264SequenceParameterSet = unsafe { std::mem::zeroed() };
-    sequence.flags.set_frame_mbs_only_flag(1);
-    sequence.flags.set_direct_8x8_inference_flag(1);
-    sequence.flags.set_vui_parameters_present_flag(1);
-    sequence.profile_idc = h264::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH;
-    sequence.chroma_format_idc =
-        h264::StdVideoH264ChromaFormatIdc_STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
-    sequence.log2_max_frame_num_minus4 = LOG2_MOST_FRAME_NUMBERS_MINUS_4;
-    sequence.pic_order_cnt_type = h264::StdVideoH264PocType_STD_VIDEO_H264_POC_TYPE_0;
-    sequence.log2_max_pic_order_cnt_lsb_minus4 = LOG2_MOST_PICTURE_ORDERS_MINUS_4;
-    sequence.max_num_ref_frames = 1;
-    sequence.pic_width_in_mbs_minus1 = size.macroblocks_wide() - 1;
-    sequence.pic_height_in_map_units_minus1 = size.macroblocks_high() - 1;
-    if size.is_cropped() {
-        sequence.flags.set_frame_cropping_flag(1);
-        sequence.frame_crop_right_offset = size.crop_right();
-        sequence.frame_crop_bottom_offset = size.crop_bottom();
-    }
-    sequence
-}
-
-fn colour_description(frames_per_second: f32) -> h264::StdVideoH264SequenceParameterSetVui {
-    let mut colours: h264::StdVideoH264SequenceParameterSetVui = unsafe { std::mem::zeroed() };
-    colours.flags.set_video_signal_type_present_flag(1);
-    colours.flags.set_color_description_present_flag(1);
-    colours.flags.set_timing_info_present_flag(1);
-    colours.flags.set_fixed_frame_rate_flag(1);
-    colours.flags.set_bitstream_restriction_flag(1);
-    colours.video_format = 5;
-    colours.colour_primaries = SRGB_PRIMARIES;
-    colours.transfer_characteristics = SRGB_CURVE;
-    colours.matrix_coefficients = BT601_MATRIX;
-    colours.num_units_in_tick = 1;
-    colours.time_scale = frames_per_second.round() as u32 * 2;
-    colours.max_num_reorder_frames = 0;
-    colours.max_dec_frame_buffering = 1;
-    colours
-}
-
-fn picture_parameters() -> h264::StdVideoH264PictureParameterSet {
-    let mut picture: h264::StdVideoH264PictureParameterSet = unsafe { std::mem::zeroed() };
-    picture.flags.set_transform_8x8_mode_flag(1);
-    picture.flags.set_entropy_coding_mode_flag(1);
-    picture.flags.set_deblocking_filter_control_present_flag(1);
-    picture
-}
-
-fn picture_type(numbers: FrameNumbers) -> h264::StdVideoH264PictureType {
-    if numbers.is_keyframe {
-        h264::StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
-    } else {
-        h264::StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
-    }
-}
-
-fn reference_info(numbers: FrameNumbers) -> h264::StdVideoEncodeH264ReferenceInfo {
-    let mut reference: h264::StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
-    reference.primary_pic_type = picture_type(numbers);
-    reference.FrameNum = numbers.frame_number;
-    reference.PicOrderCnt = numbers.picture_order;
-    reference
-}
-
-fn std_picture_info(numbers: FrameNumbers) -> h264::StdVideoEncodeH264PictureInfo {
-    let mut picture: h264::StdVideoEncodeH264PictureInfo = unsafe { std::mem::zeroed() };
-    picture.flags.set_is_reference(1);
-    if numbers.is_keyframe {
-        picture.flags.set_IdrPicFlag(1);
-    }
-    picture.idr_pic_id = numbers.keyframe_id;
-    picture.primary_pic_type = picture_type(numbers);
-    picture.frame_num = numbers.frame_number;
-    picture.PicOrderCnt = numbers.picture_order;
-    picture
-}
-
-fn reference_lists(old_slot: Option<u8>) -> h264::StdVideoEncodeH264ReferenceListsInfo {
-    let mut lists: h264::StdVideoEncodeH264ReferenceListsInfo = unsafe { std::mem::zeroed() };
-    lists.RefPicList0 = [NO_REFERENCE; 32];
-    lists.RefPicList1 = [NO_REFERENCE; 32];
-    if let Some(old_slot) = old_slot {
-        lists.RefPicList0[0] = old_slot;
-    }
-    lists
-}
-
-fn slice_header(is_keyframe: bool) -> h264::StdVideoEncodeH264SliceHeader {
-    let mut header: h264::StdVideoEncodeH264SliceHeader = unsafe { std::mem::zeroed() };
-    header.slice_type = if is_keyframe {
-        h264::StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_I
-    } else {
-        h264::StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
-    };
-    header
-}
-
-fn source_info(width: u32, height: u32) -> vk::ImageCreateInfo<'static> {
-    let size = vk::Extent2D { width, height };
-    let usage = vk::ImageUsageFlags::SAMPLED
-        | vk::ImageUsageFlags::TRANSFER_SRC
-        | vk::ImageUsageFlags::TRANSFER_DST;
-    plain_image_info(size, vk::Format::R8G8B8A8_SRGB, usage)
-        .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
-}
-
-fn plain_image_info(
-    size: vk::Extent2D,
-    format: vk::Format,
-    usage: vk::ImageUsageFlags,
-) -> vk::ImageCreateInfo<'static> {
-    vk::ImageCreateInfo::default()
-        .image_type(vk::ImageType::TYPE_2D)
-        .format(format)
-        .extent(vk::Extent3D {
-            width: size.width,
-            height: size.height,
-            depth: 1,
-        })
-        .mip_levels(1)
-        .array_layers(1)
-        .samples(vk::SampleCountFlags::TYPE_1)
-        .tiling(vk::ImageTiling::OPTIMAL)
-        .usage(usage)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE)
-        .initial_layout(vk::ImageLayout::UNDEFINED)
-}
-
-fn fill(
-    card: &Card,
-    owned: &mut Owned,
-    image_info: &vk::ImageCreateInfo,
-    view_format: vk::Format,
-) -> Result<(), VideoError> {
-    let device = &card.device;
-    unsafe {
-        owned.image = device.create_image(image_info, None)?;
-        let needs = device.get_image_memory_requirements(owned.image);
-        owned.memory = card.allocate(needs, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
-        device.bind_image_memory(owned.image, owned.memory, 0)?;
-        let view_info = view_info(owned.image, view_format, 0);
-        owned.view = device.create_image_view(&view_info, None)?;
-    }
-    Ok(())
-}
-
-fn view_info(image: vk::Image, format: vk::Format, layer: u32) -> vk::ImageViewCreateInfo<'static> {
-    let one_layer = vk::ImageSubresourceRange {
-        aspect_mask: vk::ImageAspectFlags::COLOR,
-        base_mip_level: 0,
-        level_count: 1,
-        base_array_layer: layer,
-        layer_count: 1,
-    };
-    vk::ImageViewCreateInfo::default()
-        .image(image)
-        .view_type(vk::ImageViewType::TYPE_2D)
-        .format(format)
-        .subresource_range(one_layer)
-}
-
-fn layers(count: u32) -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange {
-        aspect_mask: vk::ImageAspectFlags::COLOR,
-        base_mip_level: 0,
-        level_count: 1,
-        base_array_layer: 0,
-        layer_count: count,
-    }
-}
-
-fn one_layer(aspect: vk::ImageAspectFlags) -> vk::ImageSubresourceLayers {
-    vk::ImageSubresourceLayers {
-        aspect_mask: aspect,
-        mip_level: 0,
-        base_array_layer: 0,
-        layer_count: 1,
-    }
-}
-
-fn layout_change(
-    image: vk::Image,
-    from: vk::ImageLayout,
-    to: vk::ImageLayout,
-) -> vk::ImageMemoryBarrier<'static> {
-    let any = vk::AccessFlags::SHADER_READ
-        | vk::AccessFlags::SHADER_WRITE
-        | vk::AccessFlags::TRANSFER_READ
-        | vk::AccessFlags::TRANSFER_WRITE;
-    vk::ImageMemoryBarrier::default()
-        .old_layout(from)
-        .new_layout(to)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .src_access_mask(any)
-        .dst_access_mask(any)
-        .image(image)
-        .subresource_range(layers(1))
-}
-
-unsafe fn change(
-    device: &ash::Device,
-    commands: vk::CommandBuffer,
-    changes: &[vk::ImageMemoryBarrier],
-) {
-    let no_flags = vk::DependencyFlags::empty();
-    unsafe {
-        device.cmd_pipeline_barrier(
-            commands,
-            ALL_COMMANDS,
-            ALL_COMMANDS,
-            no_flags,
-            &[],
-            &[],
-            changes,
-        );
-    }
 }
 
 fn binding(number: u32, kind: vk::DescriptorType) -> vk::DescriptorSetLayoutBinding<'static> {

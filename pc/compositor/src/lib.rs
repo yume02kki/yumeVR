@@ -4,4 +4,6 @@
 mod compositor;
 mod layout;
 
-pub use compositor::{Compositor, CompositorError, SourceImages, SourceView, SwapchainKey};
+pub use compositor::{
+    Compositor, CompositorError, SharedFrame, SourceImages, SourceView, SwapchainKey,
+};

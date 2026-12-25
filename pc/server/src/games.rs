@@ -1,11 +1,12 @@
 use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use yume_common::Pose;
-use yume_compositor::{Compositor, SourceImages, SourceView, SwapchainKey};
+use yume_compositor::{Compositor, CompositorError, SourceImages, SourceView, SwapchainKey};
 use yume_ipc::{GameEvent, GameFrame};
 use yume_video::Picture;
 
 pub struct Games {
     compositor: Option<Compositor>,
+    merges_for_the_encoder: bool,
     newest: Option<NewestFrame>,
 }
 
@@ -14,8 +15,13 @@ struct NewestFrame {
     frame: GameFrame,
 }
 
+pub enum Merged {
+    Bytes(Picture),
+    OnTheCard,
+}
+
 pub struct GamePicture {
-    pub picture: Picture,
+    pub merged: Merged,
     pub head: Option<Pose>,
 }
 
@@ -23,8 +29,22 @@ impl Games {
     pub fn new(compositor: Option<Compositor>) -> Games {
         Games {
             compositor,
+            merges_for_the_encoder: false,
             newest: None,
         }
+    }
+
+    pub fn for_the_encoder(compositor: Compositor) -> Games {
+        Games {
+            compositor: Some(compositor),
+            merges_for_the_encoder: true,
+            newest: None,
+        }
+    }
+
+    pub fn stop_showing_games(&mut self) {
+        self.compositor = None;
+        self.newest = None;
     }
 
     pub fn is_showing_a_game(&self) -> bool {
@@ -89,17 +109,24 @@ impl Games {
             });
         }
         let head = newest.frame.head;
-        let merged = compositor.merge(&views);
-        let rgb = match merged {
-            Ok(rgb) => rgb,
-            Err(error) => {
-                println!("could not merge the game's picture: {error:?}");
-                self.newest = None;
-                return None;
+        let merged = if self.merges_for_the_encoder {
+            match compositor.merge_for_the_encoder(&views) {
+                Ok(()) => Some(Merged::OnTheCard),
+                Err(error) => why_no_picture(error),
+            }
+        } else {
+            match compositor.merge(&views) {
+                Ok(rgb) => picture_from(rgb),
+                Err(error) => why_no_picture(error),
             }
         };
-        let picture = Picture::new(PICTURE_WIDTH, PICTURE_HEIGHT, rgb).ok()?;
-        Some(GamePicture { picture, head })
+        if merged.is_none() {
+            self.newest = None;
+        }
+        Some(GamePicture {
+            merged: merged?,
+            head,
+        })
     }
 
     fn add_swapchain(&mut self, key: SwapchainKey, source: SourceImages) {
@@ -132,6 +159,16 @@ impl Games {
             self.newest = None;
         }
     }
+}
+
+fn picture_from(rgb: Vec<u8>) -> Option<Merged> {
+    let picture = Picture::new(PICTURE_WIDTH, PICTURE_HEIGHT, rgb).ok()?;
+    Some(Merged::Bytes(picture))
+}
+
+fn why_no_picture(error: CompositorError) -> Option<Merged> {
+    println!("could not merge the game's picture: {error:?}");
+    None
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use crate::games::Games;
+use crate::games::{Games, Merged};
 use crate::status::Status;
 use crate::video_stream::{VideoStream, nanos_between};
 use std::time::Instant;
@@ -7,7 +7,7 @@ use yume_compositor::Compositor;
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
 use yume_net::{Connection, NetError};
 use yume_protocol::{Controller, Message, PoseMessage, Received, Vibration, VideoFrame};
-use yume_video::VideoError;
+use yume_video::{CardEncoder, VideoError};
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -40,6 +40,11 @@ impl Server {
 
     pub fn show_games_with(&mut self, compositor: Compositor) {
         self.games = Games::new(Some(compositor));
+    }
+
+    pub fn show_games_on_the_card(&mut self, compositor: Compositor, card_encoder: CardEncoder) {
+        self.games = Games::for_the_encoder(compositor);
+        self.video.use_card_encoder(card_encoder);
     }
 
     pub fn handle_game_events(
@@ -171,9 +176,31 @@ impl Server {
             return self.video.next_frame(head, now);
         };
         let draw_nanos = nanos_between(draw_started, Instant::now());
-        let head = from_game.head.unwrap_or(head);
+        let game_head = from_game.head.unwrap_or(head);
+        let picture = match from_game.merged {
+            Merged::Bytes(picture) => picture,
+            Merged::OnTheCard => {
+                let encoded = self.video.encode_card_frame(game_head, draw_nanos, now);
+                return match encoded {
+                    Ok(frame) => Ok(frame),
+                    Err(error) => self.give_up_on_the_card(error, head, now),
+                };
+            }
+        };
         self.video
-            .encode_frame(&from_game.picture, head, draw_nanos, now)
+            .encode_frame(&picture, game_head, draw_nanos, now)
+    }
+
+    fn give_up_on_the_card(
+        &mut self,
+        error: VideoError,
+        head: Pose,
+        now: PcTime,
+    ) -> Result<VideoFrame, VideoError> {
+        println!("the graphics card stopped encoding, so games are no longer shown: {error:?}");
+        self.games.stop_showing_games();
+        self.video.stop_using_the_card_encoder();
+        self.video.next_frame(head, now)
     }
 
     fn newest_head(&self) -> Option<Pose> {
