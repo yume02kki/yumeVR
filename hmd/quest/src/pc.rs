@@ -264,7 +264,11 @@ impl Pc {
                 };
                 if frames_lost > 0 {
                     let number = frame.number;
-                    println!("{frames_lost} video frames before number {number} never came");
+                    let in_pieces = self.connection.incomplete_messages();
+                    println!(
+                        "{frames_lost} video frames before number {number} never came, \
+                         {in_pieces} messages so far had packets missing"
+                    );
                 }
                 self.frames_lost_to_tell += u64::from(frames_lost);
                 self.frames_this_second += 1;

@@ -2,9 +2,16 @@
 //!
 //! A thread of its own takes packets off the network as they come. Android keeps only about a
 //! hundred packets waiting, and a video frame is fifty, so reading once per picture loses frames.
+//!
+//! A whole picture can be three hundred packets that come all at once, so Android is also asked
+//! for more room. Rust's socket has no call for that, so this file calls Android's `setsockopt`
+//! itself. That call is sound because the socket is open for as long as the call runs, and the
+//! number it reads is a whole `c_int` that lives until the call is over.
 
+use std::ffi::{c_int, c_void};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -16,6 +23,22 @@ const RECEIVE_BUFFER_SIZE: usize = 2048;
 const PC_IS_GONE_AFTER: Duration = Duration::from_secs(3);
 /// The reading thread looks this often whether it should stop.
 const LONGEST_WAIT_FOR_A_PACKET: Duration = Duration::from_millis(100);
+
+/// Room for about two thousand waiting packets, in bytes. Android gives at most twice this.
+const ROOM_FOR_WAITING_PACKETS: c_int = 4 * 1024 * 1024;
+/// Android's numbers for "a setting of the socket itself" and "room for packets that came".
+const OF_THE_SOCKET: c_int = 1;
+const RECEIVE_ROOM: c_int = 8;
+
+unsafe extern "C" {
+    fn setsockopt(
+        socket: c_int,
+        level: c_int,
+        setting: c_int,
+        value: *const c_void,
+        value_size: u32,
+    ) -> c_int;
+}
 
 type Packet = (Vec<u8>, SocketAddr);
 
@@ -34,6 +57,7 @@ impl PcLink {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         socket.set_read_timeout(Some(LONGEST_WAIT_FOR_A_PACKET))?;
         socket.set_broadcast(true)?;
+        make_room_for_waiting_packets(&socket);
         let (to_the_link, arrived) = channel();
         let is_closed = Arc::new(AtomicBool::new(false));
         let reading_socket = socket.try_clone()?;
@@ -97,6 +121,24 @@ impl PacketLink for PcLink {
 impl Drop for PcLink {
     fn drop(&mut self) {
         self.is_closed.store(true, Ordering::Relaxed);
+    }
+}
+
+fn make_room_for_waiting_packets(socket: &UdpSocket) {
+    let room = ROOM_FOR_WAITING_PACKETS;
+    let room_size = size_of::<c_int>() as u32;
+    // SAFETY: the socket is open, and `room` is a c_int that outlives the call.
+    let answer = unsafe {
+        setsockopt(
+            socket.as_raw_fd(),
+            OF_THE_SOCKET,
+            RECEIVE_ROOM,
+            (&raw const room).cast(),
+            room_size,
+        )
+    };
+    if answer != 0 {
+        println!("Android gave no more room for waiting packets");
     }
 }
 

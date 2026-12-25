@@ -111,6 +111,10 @@ impl Hmd {
     pub fn update_status(&mut self) -> xr::Result<HmdStatus> {
         let mut buffer = xr::EventDataBuffer::new();
         while let Some(event) = self.instance.poll_event(&mut buffer)? {
+            if let xr::Event::DisplayRefreshRateChangedFB(change) = &event {
+                let rate = change.to_display_refresh_rate();
+                println!("the HMD now shows {rate} pictures a second");
+            }
             let xr::Event::SessionStateChanged(change) = event else {
                 continue;
             };
@@ -139,6 +143,9 @@ impl Hmd {
         if self.instance.exts().fb_display_refresh_rate.is_none() {
             return;
         }
+        let offered = self.session.enumerate_display_refresh_rates();
+        let shown = self.session.get_display_refresh_rate();
+        println!("the HMD shows {shown:?} pictures a second, and can show {offered:?}");
         if let Err(error) = self
             .session
             .request_display_refresh_rate(PC_FRAMES_PER_SECOND)
