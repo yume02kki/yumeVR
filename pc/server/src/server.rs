@@ -582,8 +582,13 @@ impl Server {
         if !comes_after(counter, self.device_status_counter) {
             return;
         }
+        let eyes_before = self.eye_distance();
         self.device_status = Some(device_status);
         self.device_status_counter = Some(counter);
+        let eyes_now = self.eye_distance();
+        if eyes_now != eyes_before {
+            println!("the HMD's eyes are {:.1} mm apart", eyes_now * 1000.0);
+        }
     }
 
     fn send_video_if_due(&mut self, now: PcTime) -> Result<(), ServerError> {

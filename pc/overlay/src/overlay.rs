@@ -8,6 +8,14 @@ use yume_common::{ControllerState, Eye, FieldOfView, Pose, Position, Rotation, f
 const TRIGGER_PULLED: f32 = 0.5;
 const NEAREST_DRAWN: f32 = 0.05;
 const RAY_WIDTH: f32 = 0.004;
+/// How long a hand's ray is while it points past the menu, in metres.
+const RAY_LENGTH_PAST_THE_MENU: f32 = 1.5;
+const RAY_SHOWS_PAST_THE_MENU: f32 = 0.35;
+/// A hand is drawn as a short bar: this far behind and ahead of where it is held, and this wide.
+const HAND_STARTS: f32 = -0.03;
+const HAND_ENDS: f32 = 0.09;
+const HAND_WIDTH: f32 = 0.025;
+const HAND_SHOWS: f32 = 0.9;
 const RAY_COLOR: [f32; 4] = [0.90, 0.88, 0.82, 1.0];
 const RAY_SHOWS_AT_THE_HAND: f32 = 0.8;
 const RAY_SHOWS_AT_THE_MENU: f32 = 0.15;
@@ -64,6 +72,8 @@ pub struct Overlay {
     facts: Facts,
     pointed: Option<usize>,
     pointer: Option<Pointer>,
+    /// The hands that are tracked, so they can be drawn while the menu hides the game's own.
+    hands: Vec<Pose>,
     left_hand_points: bool,
     menu_was_down: bool,
     left_trigger_was_pulled: bool,
@@ -111,6 +121,7 @@ impl Overlay {
             facts: Facts::default(),
             pointed: None,
             pointer: None,
+            hands: Vec::new(),
             left_hand_points: false,
             menu_was_down: false,
             left_trigger_was_pulled: false,
@@ -145,6 +156,7 @@ impl Overlay {
         self.open = false;
         self.pointer = None;
         self.pointed = None;
+        self.hands.clear();
     }
 
     pub fn step(&mut self, hands: &Hands, facts: Facts) -> Vec<Press> {
@@ -258,6 +270,7 @@ impl Overlay {
         let first_hit = first.and_then(|hand| self.where_it_points(hand));
         let second_hit = second.and_then(|hand| self.where_it_points(hand));
         self.pointer = first_hit.or(second_hit);
+        self.hands = [first, second].into_iter().flatten().collect();
         self.pointed = self.button_under_the_pointer();
     }
 
@@ -347,12 +360,28 @@ impl Overlay {
             color: [shown, 0.0, 0.0, 0.0],
         };
         let mut quads = vec![dimming, menu];
-        if let Some(pointer) = self.pointer {
-            let at_the_hand = RAY_SHOWS_AT_THE_HAND * shown;
-            let at_the_menu = RAY_SHOWS_AT_THE_MENU * shown;
+        for hand in &self.hands {
+            let forward = hand.rotation.turn(point(0.0, 0.0, -1.0));
+            let mut points_to = hand.position.plus(forward.times(RAY_LENGTH_PAST_THE_MENU));
+            let mut shows = RAY_SHOWS_PAST_THE_MENU;
+            if let Some(pointer) = self.pointer
+                && pointer.from == hand.position
+            {
+                points_to = pointer.to;
+                shows = RAY_SHOWS_AT_THE_HAND;
+            }
+            let ray = bar(hand.position, points_to, RAY_WIDTH, eye.position);
             quads.push(Quad {
-                picture_from_quad: picture_from_room.after(ray(pointer, eye.position)),
-                dot: [at_the_hand, at_the_menu, 0.0, 0.0],
+                picture_from_quad: picture_from_room.after(ray),
+                dot: [shows * shown, RAY_SHOWS_AT_THE_MENU * shown, 0.0, 0.0],
+                color: RAY_COLOR,
+            });
+            let back = hand.position.plus(forward.times(HAND_STARTS));
+            let front = hand.position.plus(forward.times(HAND_ENDS));
+            let body = bar(back, front, HAND_WIDTH, eye.position);
+            quads.push(Quad {
+                picture_from_quad: picture_from_room.after(body),
+                dot: [HAND_SHOWS * shown, HAND_SHOWS * shown, 0.0, 0.0],
                 color: RAY_COLOR,
             });
         }
@@ -374,12 +403,13 @@ fn cross(a: Position, b: Position) -> Position {
     )
 }
 
-fn ray(pointer: Pointer, eye: Position) -> Matrix {
-    let along = pointer.to.minus(pointer.from);
-    let middle = pointer.from.plus(along.times(0.5));
+/// A flat bar from one place to another that turns its face to the eye, like a ray of light.
+fn bar(from: Position, to: Position, width: f32, eye: Position) -> Matrix {
+    let along = to.minus(from);
+    let middle = from.plus(along.times(0.5));
     let sideways = cross(along, eye.minus(middle));
     let length = sideways.dot(sideways).sqrt().max(f32::MIN_POSITIVE);
-    let across = sideways.times(RAY_WIDTH / length);
+    let across = sideways.times(width / length);
     Matrix::from_columns(along, across, point(0.0, 0.0, 1.0), middle)
 }
 
@@ -688,8 +718,26 @@ mod tests {
 
         let eyes = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
 
-        assert_eq!(eyes[0].len(), 3);
+        assert_eq!(eyes[0].len(), 4);
         assert!(eyes[0][MENU].dot[2] > 0.0);
         assert_eq!(eyes[0][2].color, RAY_COLOR);
+        assert_eq!(eyes[0][2].dot[0], RAY_SHOWS_AT_THE_HAND);
+    }
+
+    #[test]
+    fn a_hand_aimed_away_is_still_drawn_with_a_fainter_ray() {
+        let mut overlay = opened();
+        let mut behind = HEAD;
+        behind.rotation = Rotation::to_the_left(std::f32::consts::PI);
+        let mut away = hands();
+        away.left = Some(behind);
+        overlay.step(&away, Facts::default());
+
+        let eyes = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
+
+        assert!(overlay.pointer.is_none());
+        assert_eq!(eyes[0].len(), 4);
+        assert_eq!(eyes[0][2].dot[0], RAY_SHOWS_PAST_THE_MENU);
+        assert_eq!(eyes[0][3].dot[0], HAND_SHOWS);
     }
 }

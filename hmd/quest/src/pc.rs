@@ -171,8 +171,11 @@ impl Pc {
     }
 
     /// The PC draws the two eyes this far apart, in metres.
-    pub fn tell_eye_distance(&mut self, eye_distance: f32) {
+    /// Says whether this is a new distance.
+    pub fn tell_eye_distance(&mut self, eye_distance: f32) -> bool {
+        let is_new = self.eye_distance != Some(eye_distance);
         self.eye_distance = Some(eye_distance);
+        is_new
     }
 
     /// A frame builds on the one before it, so after a lost one only a whole picture looks right.
@@ -251,6 +254,10 @@ impl Pc {
                 let Arrival::Next { frames_lost } = self.frame_numbers.take(frame.number) else {
                     return Ok(());
                 };
+                if frames_lost > 0 {
+                    let number = frame.number;
+                    println!("{frames_lost} video frames before number {number} never came");
+                }
                 self.frames_lost_to_tell += u64::from(frames_lost);
                 self.frames_this_second += 1;
                 self.frames_since_the_report = self.frames_since_the_report.saturating_add(1);
