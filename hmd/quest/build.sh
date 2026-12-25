@@ -6,7 +6,8 @@ cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 tools=$sdk/build-tools/36.0.0
 android_jar=$sdk/platforms/android-34/android.jar
-compilers=$sdk/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin
+ndk=$sdk/ndk/27.3.13750724
+compilers=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
 loader_url=https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.65/openxr_loader_for_android-1.1.65.aar
 loader_sha256=a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643
@@ -17,6 +18,11 @@ apk=target/yume-quest.apk
 
 # 1. Compile the Rust code for the Quest. The 32 is minSdkVersion from AndroidManifest.xml.
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$compilers/aarch64-linux-android32-clang
+# The sound codec, Opus, is C code that is compiled along. These say which C compiler to use.
+export CC_aarch64_linux_android=$compilers/aarch64-linux-android32-clang
+export AR_aarch64_linux_android=$compilers/llvm-ar
+export ANDROID_NDK_ROOT=$ndk
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
 cargo build --release
 
 # 2. Get the OpenXR loader, the library that finds the Quest's OpenXR runtime.

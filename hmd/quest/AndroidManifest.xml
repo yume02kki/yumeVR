@@ -21,6 +21,9 @@
     <!-- Talking to the PC over Wi-Fi. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Sending the mic's sound to the PC. Everything else works without it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- The OpenXR loader needs these to find the Quest's own OpenXR runtime. -->
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />

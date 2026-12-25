@@ -26,7 +26,15 @@ echo 192.168.1.20 > pc.txt
 adb push pc.txt /sdcard/Android/data/io.github.yume02kki.yumequest/files/pc.txt
 ```
 
-Not built yet: sound and the mic (#32), and battery levels.
+The game's sound plays in the Quest, and the Quest's mic is sent to the PC. A thread of its own does both, in `src/sound.rs`. The PC only sends sound while its "sound to the HMD" switch is on, and the PC's menu mutes the mic. Android asks nobody for the mic yet, so it has to be allowed once by hand:
+
+```
+adb shell pm grant io.github.yume02kki.yumequest android.permission.RECORD_AUDIO
+```
+
+Without that the app runs the same, with no mic.
+
+Not built yet: asking for the mic in the HMD, and battery levels.
 
 ## Tools
 
@@ -38,6 +46,8 @@ Not built yet: sound and the mic (#32), and battery levels.
 ```
 sdkmanager "platform-tools" "platforms;android-34" "build-tools;36.0.0" "ndk;27.3.13750724"
 ```
+
+- `cmake`, which builds Opus, the sound codec, along with the app.
 
 ## Turn on developer mode
 

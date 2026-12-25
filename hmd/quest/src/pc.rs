@@ -1,6 +1,7 @@
 //! Talks to the PC: pairs with it, sends your movement, and keeps what it sends back.
 
 use crate::pc_link::PcLink;
+use crate::sound::Sound;
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -56,6 +57,7 @@ pub struct Pc {
     session_started_nanos: Option<u64>,
     last_status_nanos: Option<u64>,
     vibrations: Vec<Vibration>,
+    sound: Sound,
     video_frames: Vec<(u32, VideoFrame)>,
     /// The head positions sent lately, and when.
     heads_sent: VecDeque<(Pose, u64)>,
@@ -97,6 +99,7 @@ impl Pc {
             session_started_nanos: None,
             last_status_nanos: None,
             vibrations: Vec::new(),
+            sound: Sound::start(),
             video_frames: Vec::new(),
             heads_sent: VecDeque::new(),
             newest_delay_millis: None,
@@ -209,10 +212,15 @@ impl Pc {
         }
         self.keep_pairing_going(now)?;
         if !self.pairing.is_in_session() {
+            // What the mic heard before a PC listens is thrown away.
+            while self.sound.next_mic_piece().is_some() {}
             return Ok(());
         }
         self.connection.send(&Message::Pose(*movement), now)?;
         self.remember_the_head(movement, now);
+        while let Some(opus) = self.sound.next_mic_piece() {
+            self.connection.send(&Message::MicSound { opus }, now)?;
+        }
         self.send_status_if_due(now)?;
         self.send_video_report_if_due(now)
     }
@@ -257,6 +265,7 @@ impl Pc {
         }
         match received.message {
             Message::Vibration(vibration) => self.vibrations.push(vibration),
+            Message::GameSound { opus } => self.sound.play(opus),
             Message::VideoFrame(frame) => {
                 // The numbers of the frames show when one never came, or came too late.
                 let Arrival::Next { frames_lost } = self.frame_numbers.take(frame.number) else {

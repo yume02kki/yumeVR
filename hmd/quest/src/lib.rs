@@ -21,6 +21,7 @@ mod ray;
 mod room;
 mod scene;
 mod shader;
+mod sound;
 mod window;
 mod window_painter;
 
