@@ -14,6 +14,11 @@ pub enum Source {
     Secondary,
     Menu,
     StickClick,
+    PrimaryTouch,
+    SecondaryTouch,
+    StickTouch,
+    TriggerTouch,
+    ThumbRestTouch,
     Trigger,
     Grip,
     Stick,
@@ -56,6 +61,11 @@ pub fn parse_binding(path: &str) -> Option<(Side, Source)> {
         "input/y/click" | "input/b/click" | "input/y" | "input/b" => Source::Secondary,
         "input/menu/click" | "input/menu" => Source::Menu,
         "input/thumbstick/click" => Source::StickClick,
+        "input/x/touch" | "input/a/touch" => Source::PrimaryTouch,
+        "input/y/touch" | "input/b/touch" => Source::SecondaryTouch,
+        "input/thumbstick/touch" => Source::StickTouch,
+        "input/trigger/touch" => Source::TriggerTouch,
+        "input/thumbrest/touch" => Source::ThumbRestTouch,
         "input/trigger/value" | "input/trigger/click" | "input/trigger" => Source::Trigger,
         "input/select/click" | "input/select" => Source::Trigger,
         "input/squeeze/value" | "input/squeeze/click" | "input/squeeze" => Source::Grip,
@@ -100,6 +110,11 @@ pub fn number_from(source: Source, input: &ControllerState) -> f32 {
         Source::Secondary => as_number(input.secondary_button),
         Source::Menu => as_number(input.menu_button),
         Source::StickClick => as_number(input.stick_click),
+        Source::PrimaryTouch => as_number(input.primary_touch),
+        Source::SecondaryTouch => as_number(input.secondary_touch),
+        Source::StickTouch => as_number(input.stick_touch),
+        Source::TriggerTouch => as_number(input.trigger_touch),
+        Source::ThumbRestTouch => as_number(input.thumb_rest_touch),
         Source::Trigger => input.trigger,
         Source::Grip => input.grip,
         Source::StickX => input.stick_x,
@@ -121,7 +136,10 @@ pub fn readable_name(path: &str) -> String {
 }
 
 fn is_a_detail(part: &str) -> bool {
-    matches!(part, "click" | "value" | "force" | "pose" | "x" | "y")
+    matches!(
+        part,
+        "click" | "touch" | "value" | "force" | "pose" | "x" | "y"
+    )
 }
 
 fn as_number(pressed: bool) -> f32 {
@@ -200,6 +218,28 @@ mod tests {
             parse_binding("/user/hand/left/input/select/click"),
             Some((Side::Left, Source::Trigger))
         );
+    }
+
+    #[test]
+    fn a_resting_finger_is_read_from_the_touch_paths() {
+        let cases = [
+            ("/user/hand/left/input/x/touch", Source::PrimaryTouch),
+            ("/user/hand/left/input/y/touch", Source::SecondaryTouch),
+            ("/user/hand/left/input/thumbstick/touch", Source::StickTouch),
+            ("/user/hand/left/input/trigger/touch", Source::TriggerTouch),
+            (
+                "/user/hand/left/input/thumbrest/touch",
+                Source::ThumbRestTouch,
+            ),
+        ];
+        let mut input = ControllerState::RELEASED;
+        input.thumb_rest_touch = true;
+
+        for (path, source) in cases {
+            assert_eq!(parse_binding(path), Some((Side::Left, source)));
+        }
+        assert_eq!(number_from(Source::ThumbRestTouch, &input), 1.0);
+        assert_eq!(number_from(Source::TriggerTouch, &input), 0.0);
     }
 
     #[test]

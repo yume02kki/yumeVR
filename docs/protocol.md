@@ -113,6 +113,11 @@ A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres
 | 1 | Secondary: B on the right, Y on the left |
 | 2 | Menu |
 | 3 | Stick click |
+| 4 | A finger rests on the primary button |
+| 5 | A finger rests on the secondary button |
+| 6 | A finger rests on the stick |
+| 7 | A finger rests on the trigger |
+| 8 | The thumb rests on the thumb rest |
 
 - Devices are 0 for the head, 1 for the left controller and 2 for the right. Trackers can use the next numbers later.
 - A device that isn't tracked right now is left out of the list.

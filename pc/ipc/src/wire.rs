@@ -31,6 +31,11 @@ const PRIMARY_BIT: u8 = 1;
 const SECONDARY_BIT: u8 = 2;
 const MENU_BIT: u8 = 4;
 const STICK_CLICK_BIT: u8 = 8;
+const PRIMARY_TOUCH_BIT: u8 = 1;
+const SECONDARY_TOUCH_BIT: u8 = 2;
+const STICK_TOUCH_BIT: u8 = 4;
+const TRIGGER_TOUCH_BIT: u8 = 8;
+const THUMB_REST_TOUCH_BIT: u8 = 16;
 const TRACKED: u8 = 1;
 const NOT_TRACKED: u8 = 0;
 
@@ -125,7 +130,20 @@ impl Writer {
         if input.stick_click {
             buttons |= STICK_CLICK_BIT;
         }
-        self.put(&[buttons, 0, 0, 0]);
+        let each_touch = [
+            (input.primary_touch, PRIMARY_TOUCH_BIT),
+            (input.secondary_touch, SECONDARY_TOUCH_BIT),
+            (input.stick_touch, STICK_TOUCH_BIT),
+            (input.trigger_touch, TRIGGER_TOUCH_BIT),
+            (input.thumb_rest_touch, THUMB_REST_TOUCH_BIT),
+        ];
+        let mut touches = 0;
+        for (is_touched, bit) in each_touch {
+            if is_touched {
+                touches |= bit;
+            }
+        }
+        self.put(&[buttons, touches, 0, 0]);
         for number in [input.trigger, input.grip, input.stick_x, input.stick_y] {
             self.put(&number.to_le_bytes());
         }
@@ -174,12 +192,18 @@ impl Reader<'_> {
 
     fn input(&mut self) -> ControllerState {
         let buttons = self.u8();
-        self.take(3);
+        let touches = self.u8();
+        self.take(2);
         ControllerState {
             primary_button: buttons & PRIMARY_BIT != 0,
             secondary_button: buttons & SECONDARY_BIT != 0,
             menu_button: buttons & MENU_BIT != 0,
             stick_click: buttons & STICK_CLICK_BIT != 0,
+            primary_touch: touches & PRIMARY_TOUCH_BIT != 0,
+            secondary_touch: touches & SECONDARY_TOUCH_BIT != 0,
+            stick_touch: touches & STICK_TOUCH_BIT != 0,
+            trigger_touch: touches & TRIGGER_TOUCH_BIT != 0,
+            thumb_rest_touch: touches & THUMB_REST_TOUCH_BIT != 0,
             trigger: self.f32(),
             grip: self.f32(),
             stick_x: self.f32(),
@@ -489,6 +513,11 @@ mod tests {
         secondary_button: false,
         menu_button: true,
         stick_click: false,
+        primary_touch: true,
+        secondary_touch: false,
+        stick_touch: true,
+        trigger_touch: false,
+        thumb_rest_touch: true,
         trigger: 0.75,
         grip: 0.25,
         stick_x: -0.5,

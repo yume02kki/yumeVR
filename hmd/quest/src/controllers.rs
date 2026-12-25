@@ -30,6 +30,12 @@ struct GameActions {
     primary: xr::Action<bool>,
     /// B on the right controller, Y on the left.
     secondary: xr::Action<bool>,
+    /// The controller feels a finger resting on these. Games shape the hand's fingers from them.
+    primary_touch: xr::Action<bool>,
+    secondary_touch: xr::Action<bool>,
+    stick_touch: xr::Action<bool>,
+    trigger_touch: xr::Action<bool>,
+    thumb_rest_touch: xr::Action<bool>,
     buzz: xr::Action<xr::Haptic>,
 }
 
@@ -78,6 +84,23 @@ impl Controllers {
             stick_click: actions.create_action("stick_click", "Stick click", &both_hands)?,
             primary: actions.create_action("primary", "A or X", &both_hands)?,
             secondary: actions.create_action("secondary", "B or Y", &both_hands)?,
+            primary_touch: actions.create_action("primary_touch", "Touch A or X", &both_hands)?,
+            secondary_touch: actions.create_action(
+                "secondary_touch",
+                "Touch B or Y",
+                &both_hands,
+            )?,
+            stick_touch: actions.create_action("stick_touch", "Touch the stick", &both_hands)?,
+            trigger_touch: actions.create_action(
+                "trigger_touch",
+                "Touch the trigger",
+                &both_hands,
+            )?,
+            thumb_rest_touch: actions.create_action(
+                "thumb_rest_touch",
+                "Rest the thumb",
+                &both_hands,
+            )?,
             buzz: actions.create_action("buzz", "Buzz", &both_hands)?,
         };
 
@@ -98,7 +121,7 @@ impl Controllers {
             bindings.push(xr::Binding::new(&stick, stick_path));
             bindings.push(xr::Binding::new(&game.trigger, trigger_path));
         }
-        for (hand, primary, secondary) in [(HANDS[0], "x", "y"), (HANDS[1], "a", "b")] {
+        for (hand, primary_name, secondary_name) in [(HANDS[0], "x", "y"), (HANDS[1], "a", "b")] {
             let path = |end: &str| instance.string_to_path(&format!("{hand}/{end}"));
             bindings.push(xr::Binding::new(
                 &game.squeeze,
@@ -107,10 +130,26 @@ impl Controllers {
             bindings.push(xr::Binding::new(&game.stick, path("input/thumbstick")?));
             let click = path("input/thumbstick/click")?;
             bindings.push(xr::Binding::new(&game.stick_click, click));
-            let primary = path(&format!("input/{primary}/click"))?;
+            let primary = path(&format!("input/{primary_name}/click"))?;
             bindings.push(xr::Binding::new(&game.primary, primary));
-            let secondary = path(&format!("input/{secondary}/click"))?;
+            let secondary = path(&format!("input/{secondary_name}/click"))?;
             bindings.push(xr::Binding::new(&game.secondary, secondary));
+            let touches = [
+                (&game.primary_touch, format!("input/{primary_name}/touch")),
+                (
+                    &game.secondary_touch,
+                    format!("input/{secondary_name}/touch"),
+                ),
+                (&game.stick_touch, String::from("input/thumbstick/touch")),
+                (&game.trigger_touch, String::from("input/trigger/touch")),
+                (
+                    &game.thumb_rest_touch,
+                    String::from("input/thumbrest/touch"),
+                ),
+            ];
+            for (action, end) in touches {
+                bindings.push(xr::Binding::new(action, path(&end)?));
+            }
             bindings.push(xr::Binding::new(&game.buzz, path("output/haptic")?));
         }
         let quest_controllers =
@@ -190,7 +229,15 @@ impl Controllers {
         let mut inputs = [ControllerState::RELEASED; 2];
         for (input, hand) in inputs.iter_mut().zip(&self.hands) {
             let stick = self.game.stick.state(session, hand.path)?.current_state;
+            let is_on = |action: &xr::Action<bool>| -> xr::Result<bool> {
+                Ok(action.state(session, hand.path)?.current_state)
+            };
             *input = ControllerState {
+                primary_touch: is_on(&self.game.primary_touch)?,
+                secondary_touch: is_on(&self.game.secondary_touch)?,
+                stick_touch: is_on(&self.game.stick_touch)?,
+                trigger_touch: is_on(&self.game.trigger_touch)?,
+                thumb_rest_touch: is_on(&self.game.thumb_rest_touch)?,
                 primary_button: self.game.primary.state(session, hand.path)?.current_state,
                 secondary_button: self.game.secondary.state(session, hand.path)?.current_state,
                 menu_button: false,
