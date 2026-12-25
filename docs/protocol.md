@@ -97,6 +97,15 @@ A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres
 
 - Controller input is 4 bytes of buttons, one bit each, then trigger, grip, stick x and stick y as 4-byte decimals.
 - Every button's state is sent every time, so a lost packet can't lose a press.
+- Buttons use these bits, the same for both controllers. Bit 0 is the lowest. The other bits are unused and always 0.
+
+| Bit | Button |
+|---|---|
+| 0 | Primary: A on the right, X on the left |
+| 1 | Secondary: B on the right, Y on the left |
+| 2 | Menu |
+| 3 | Stick click |
+
 - Devices are 0 for the head, 1 for the left controller and 2 for the right. Trackers can use the next numbers later.
 - A device that isn't tracked right now is left out of the list.
 

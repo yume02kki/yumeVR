@@ -1,0 +1,63 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageType {
+    Hello = 1,
+    Config = 2,
+    Ready = 3,
+    Bye = 4,
+    Ping = 5,
+    Pong = 6,
+    Pose = 7,
+    VideoFrame = 8,
+    Vibration = 9,
+    GameSound = 10,
+    MicSound = 11,
+}
+
+impl MessageType {
+    pub fn to_byte(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_byte(byte: u8) -> Option<MessageType> {
+        match byte {
+            1 => Some(MessageType::Hello),
+            2 => Some(MessageType::Config),
+            3 => Some(MessageType::Ready),
+            4 => Some(MessageType::Bye),
+            5 => Some(MessageType::Ping),
+            6 => Some(MessageType::Pong),
+            7 => Some(MessageType::Pose),
+            8 => Some(MessageType::VideoFrame),
+            9 => Some(MessageType::Vibration),
+            10 => Some(MessageType::GameSound),
+            11 => Some(MessageType::MicSound),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_number_from_the_protocol_table_round_trips() {
+        for byte in 1..=11 {
+            let message_type = MessageType::from_byte(byte).unwrap();
+
+            assert_eq!(message_type.to_byte(), byte);
+        }
+    }
+
+    #[test]
+    fn numbers_outside_the_table_are_refused() {
+        assert_eq!(MessageType::from_byte(0), None);
+        assert_eq!(MessageType::from_byte(12), None);
+        assert_eq!(MessageType::from_byte(255), None);
+    }
+
+    #[test]
+    fn pose_is_number_seven() {
+        assert_eq!(MessageType::Pose.to_byte(), 7);
+    }
+}

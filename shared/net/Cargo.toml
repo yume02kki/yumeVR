@@ -1,0 +1,10 @@
+[package]
+name = "yume-net"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+yume-protocol = { path = "../protocol" }
+
+[dev-dependencies]
+yume-common = { path = "../common" }
