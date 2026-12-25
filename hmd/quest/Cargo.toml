@@ -1,0 +1,17 @@
+[package]
+name = "yume-quest"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+glam = "0.34"
+glow = "0.18"
+khronos-egl = { version = "6", features = ["static", "no-pkg-config"] }
+openxr = "0.23"
+
+# Its own workspace, so the PC crates never need the Android tools.
+[workspace]
