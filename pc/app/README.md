@@ -12,11 +12,12 @@ yume-app [software] [pretend-trackers]
 - **Connect your HMD** shows while no HMD is connected, with this PC's address in case the HMD
   does not list this PC.
 - **Ready** shows the HMD's name and a tile for the HMD, each controller and each body tracker,
-  with its battery. A device that is not tracked has a dim icon and says "off". Under them is a
-  line about video, sound, the mic and running games.
+  with its battery. There is one icon for each kind of device and no names. A device that is not
+  tracked has a dim outlined icon and says "off". At the bottom is a line about video, sound, the
+  mic and running games.
 - **Type the PIN from your HMD** shows when an HMD asks to pair: type the PIN the HMD shows.
-- The ☰ menu opens the tracker screen and exits. "Only paired headsets" switches on and off
-  whether an HMD that never paired may connect, and "Forget paired headsets" removes every key. Rows that say "Not built yet" do nothing.
+- The ☰ menu opens the tracker and plugin screens and exits. "Only paired HMDs" switches on and
+  off whether an HMD that never paired may connect, and "Forget paired HMDs" removes every key.
 - **Pair tracker** only explains that Vive trackers are not supported yet (#36).
 - **Plugins** lists the programs in `~/.config/yumevr/plugins` and says whether each is on, off,
   stopped or not answering. Click one to switch it on or off. See `docs/plugins.md`.
@@ -25,8 +26,11 @@ The server runs in a second thread (`server_thread.rs`) and hands a `Report` to 
 times a second. The window is drawn with `egui`: every screen is in `screens.rs`, drawn at fixed
 places to match the design, with colors and fonts from `look.rs`.
 
-It looks like the menu in the HMD: the same colors, the same font and the same kinds of boxes,
-from the yumeVR design sheet. `look.rs` holds those values under the sheet's names. Sizes are
-smaller than in the HMD, because a desktop window is read from closer by.
+It is a small window with square corners, 480 by 264, laid out like SteamVR's status window. The
+colors and the font are those of the menu in the HMD, from the yumeVR design sheet, and `look.rs`
+holds them under the sheet's names. Unlike the HMD's menu there is no panel inside the window:
+everything sits on the window's own dark color, and only the device tiles are lighter.
 
-The font is Figtree, in `fonts/`, under the licence in `fonts/OFL.txt`.
+The font is Figtree, in `fonts/`, under the licence in `fonts/OFL.txt`. The icons are six of
+Google's Material Symbols, cut out into two small font files, one outlined and one filled, under
+the licence in `fonts/LICENSE-MaterialSymbols.txt`. `icons.rs` names the letter of each icon.
