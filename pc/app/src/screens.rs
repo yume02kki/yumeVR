@@ -562,23 +562,58 @@ pub fn plugins(ui: &Ui, shown: &Shown) -> Wish {
     wish
 }
 
-pub fn pair_tracker(ui: &Ui) -> Wish {
-    heading(
-        ui,
-        "Pair a tracker",
-        "Trackers that are on show up by themselves.",
-    );
+/// A row to click that starts or stops pairing.
+fn pairing_switch(ui: &Ui, top: f32, is_pairing: bool) -> bool {
+    let left = middle() - ROW_WIDTH / 2.0;
+    let area = Rect::from_min_size(pos2(left, top), vec2(ROW_WIDTH, ROW_HEIGHT));
+    let response = clickable(ui, area, "pairing");
+    let fill = match response.hovered() {
+        true => look::BUTTON_QUIET_LIT,
+        false => look::PANEL,
+    };
+    let words = match is_pairing {
+        true => "Looking for a tracker… click to stop",
+        false => "Start pairing",
+    };
+    ui.painter().rect_filled(area, 0.0, fill);
+    text_in_the_middle(ui, area.center(), words, look::regular(13.0), look::TEXT);
+    response.clicked()
+}
+
+pub fn pair_tracker(ui: &Ui, shown: &Shown) -> Wish {
+    let (reads_trackers, is_pairing, tracked) = match &shown.report {
+        Some(report) => (
+            report.reads_vive_trackers,
+            report.pairs_trackers,
+            report.trackers.count(),
+        ),
+        None => (false, false, 0),
+    };
+    let line = match reads_trackers {
+        true => format!("{tracked} of 3 trackers are tracked."),
+        false => String::from("Vive trackers are not read: yume-lighthouse is missing."),
+    };
+    heading(ui, "Pair a tracker", &line);
     let top = bar_bottom() + CONTENT_FROM_BAR;
-    row(ui, top, "Pairing a new tracker is not built");
-    text_in_the_middle(
-        ui,
-        pos2(middle(), top + ROW_HEIGHT + 18.0),
-        "Pair it to its dongle with SteamVR once. yumeVR reads it after that.",
-        look::regular(12.0),
-        look::TEXT_CAPTION,
-    );
-    match main_button(ui, "Back to devices") {
-        true => Wish::Show(Screen::Status),
-        false => Wish::Nothing,
+    let mut wish = Wish::Nothing;
+    if reads_trackers && pairing_switch(ui, top, is_pairing) {
+        wish = Wish::Tell(Command::PairTrackers(!is_pairing));
     }
+    let steps = [
+        "Plug in a dongle for every tracker. Hold the tracker's button",
+        "until its light blinks blue. It turns green when it is paired.",
+    ];
+    for (place, step) in steps.iter().enumerate() {
+        text_in_the_middle(
+            ui,
+            pos2(middle(), top + ROW_HEIGHT + 16.0 + place as f32 * 16.0),
+            step,
+            look::regular(12.0),
+            look::TEXT_CAPTION,
+        );
+    }
+    if main_button(ui, "Back to devices") {
+        wish = Wish::Show(Screen::Status);
+    }
+    wish
 }

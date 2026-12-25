@@ -12,6 +12,7 @@ pub enum Command {
     ForgetEveryHmd,
     SwitchPlugin(String, bool),
     SendPcSoundToTheHmd(bool),
+    PairTrackers(bool),
 }
 
 #[derive(Default)]
@@ -70,5 +71,6 @@ fn follow(running: &mut RunningServer, command: Command) {
         Command::ForgetEveryHmd => running.forget_every_hmd(),
         Command::SwitchPlugin(name, on) => running.switch_plugin(&name, on),
         Command::SendPcSoundToTheHmd(wanted) => running.send_pc_sound_to_the_hmd(wanted),
+        Command::PairTrackers(wanted) => running.pair_trackers(wanted),
     }
 }

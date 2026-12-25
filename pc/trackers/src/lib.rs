@@ -32,10 +32,12 @@ impl Trackers {
         }
     }
 
-    /// Starts yume-lighthouse. The roles file says which tracker is worn where.
-    pub fn lighthouse(program: &Path, roles_file: &Path) -> io::Result<Trackers> {
+    /// Starts yume-lighthouse. The roles file says which tracker is worn where. With `pairs`,
+    /// a dongle that has no tracker yet takes a tracker that is in its pairing mode.
+    pub fn lighthouse(program: &Path, roles_file: &Path, pairs: bool) -> io::Result<Trackers> {
+        let lighthouse = Lighthouse::start(program, roles_file, pairs)?;
         Ok(Trackers {
-            source: Source::Lighthouse(Box::new(Lighthouse::start(program, roles_file)?)),
+            source: Source::Lighthouse(Box::new(lighthouse)),
         })
     }
 

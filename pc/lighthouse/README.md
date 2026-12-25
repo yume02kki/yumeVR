@@ -57,6 +57,15 @@ LHR-5E6F7A8B left_foot
 LHR-9C0D1E2F right_foot
 ```
 
+## Pairing a tracker with a dongle
+
+A tracker talks to one dongle, and has to be paired with it once. The window's menu has **Pair a
+tracker** for this. It starts this program again with libsurvive's `--pair-device`, which asks
+every dongle that has no tracker once a second to pair. Then hold the tracker's button until its
+light blinks blue. The light turns green when the tracker is paired.
+
+By hand it is `yume-lighthouse --pair-device`.
+
 ## Trying it without trackers
 
 Everything after the program's name is handed to libsurvive, so its pretend tracker works:
@@ -79,4 +88,4 @@ needs base stations that are on and in view.
 
 ## Not tried
 
-Trackers that give positions, and trackers over their dongles.
+Trackers that give positions, trackers over their dongles, and pairing.

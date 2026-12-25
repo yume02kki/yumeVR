@@ -9,6 +9,8 @@ use yume_common::{Pose, Position, Rotation, TRACKER_COUNT, TrackerPoses, Tracker
 /// A tracker that said nothing for this long is out of sight, or off.
 const LOST_AFTER: Duration = Duration::from_secs(1);
 const NUMBERS_IN_A_POSE: usize = 7;
+/// libsurvive's own argument. With it, it asks every free dongle once a second to pair.
+const PAIR_WITH_FREE_DONGLES: &str = "--pair-device";
 
 pub struct Lighthouse {
     program: Child,
@@ -19,8 +21,13 @@ pub struct Lighthouse {
 }
 
 impl Lighthouse {
-    pub fn start(program: &Path, roles_file: &Path) -> io::Result<Lighthouse> {
-        let mut program = Command::new(program).stdout(Stdio::piped()).spawn()?;
+    /// With `pairs`, every dongle that has no tracker yet takes the first tracker that asks.
+    pub fn start(program: &Path, roles_file: &Path, pairs: bool) -> io::Result<Lighthouse> {
+        let mut command = Command::new(program);
+        if pairs {
+            command.arg(PAIR_WITH_FREE_DONGLES);
+        }
+        let mut program = command.stdout(Stdio::piped()).spawn()?;
         let Some(output) = program.stdout.take() else {
             let _ = program.kill();
             let _ = program.wait();

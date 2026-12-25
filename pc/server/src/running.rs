@@ -51,6 +51,8 @@ pub struct Report {
     pub sound_works: bool,
     pub pc_sound_goes_to_the_hmd: bool,
     pub encodes_on_the_card: bool,
+    pub reads_vive_trackers: bool,
+    pub pairs_trackers: bool,
 }
 
 pub struct RunningServer {
@@ -60,6 +62,8 @@ pub struct RunningServer {
     sound_works: bool,
     pc_sound_goes_to_the_hmd: bool,
     encodes_on_the_card: bool,
+    reads_vive_trackers: bool,
+    pairs_trackers: bool,
 }
 
 impl RunningServer {
@@ -77,9 +81,7 @@ impl RunningServer {
             println!("pretend trackers hang under the head: waist, left foot, right foot");
             server.use_trackers(Trackers::pretend());
         }
-        if setup.vive_trackers {
-            use_vive_trackers(&mut server);
-        }
+        let reads_vive_trackers = setup.vive_trackers && use_vive_trackers(&mut server, false);
         let plugins_folder = config_file(PLUGINS_FOLDER);
         let plugins = Plugins::in_folder(&plugins_folder, &config_file(PLUGINS_OFF_FILE));
         for plugin in plugins.statuses(0) {
@@ -107,6 +109,8 @@ impl RunningServer {
             sound_works,
             pc_sound_goes_to_the_hmd,
             encodes_on_the_card,
+            reads_vive_trackers,
+            pairs_trackers: false,
         })
     }
 
@@ -147,6 +151,21 @@ impl RunningServer {
         };
         if let Err(error) = saved {
             println!("could not save that setting: {error}");
+        }
+    }
+
+    /// Starts or stops pairing new Vive trackers. yume-lighthouse is started again for it, so
+    /// the trackers are gone for a few seconds.
+    pub fn pair_trackers(&mut self, wanted: bool) {
+        if !self.reads_vive_trackers || wanted == self.pairs_trackers {
+            return;
+        }
+        // The old program has to let go of the dongles before the new one can open them.
+        self.server.use_trackers(Trackers::none());
+        self.reads_vive_trackers = use_vive_trackers(&mut self.server, wanted);
+        self.pairs_trackers = wanted && self.reads_vive_trackers;
+        if self.pairs_trackers {
+            println!("free dongles now pair with a tracker that asks");
         }
     }
 
@@ -200,6 +219,8 @@ impl RunningServer {
             sound_works: self.sound_works,
             pc_sound_goes_to_the_hmd: self.pc_sound_goes_to_the_hmd,
             encodes_on_the_card: self.encodes_on_the_card,
+            reads_vive_trackers: self.reads_vive_trackers,
+            pairs_trackers: self.pairs_trackers,
         }
     }
 
@@ -291,7 +312,8 @@ fn compositor_and_card_encoder() -> Result<(Compositor, CardEncoder), String> {
 }
 
 /// yume-lighthouse is looked for next to this program first, and then where the shell looks.
-fn use_vive_trackers(server: &mut Server) {
+/// Says whether the program started.
+fn use_vive_trackers(server: &mut Server, pairs: bool) -> bool {
     let beside_the_server = std::env::current_exe()
         .ok()
         .and_then(|server| Some(server.parent()?.join(LIGHTHOUSE_PROGRAM)));
@@ -300,7 +322,7 @@ fn use_vive_trackers(server: &mut Server) {
         _ => PathBuf::from(LIGHTHOUSE_PROGRAM),
     };
     let roles_file = config_file(TRACKER_ROLES_FILE);
-    match Trackers::lighthouse(&program, &roles_file) {
+    match Trackers::lighthouse(&program, &roles_file, pairs) {
         Ok(trackers) => {
             println!(
                 "Vive trackers are read by {}, their roles are in {}",
@@ -308,7 +330,11 @@ fn use_vive_trackers(server: &mut Server) {
                 roles_file.display()
             );
             server.use_trackers(trackers);
+            true
         }
-        Err(error) => println!("no Vive trackers: could not start {LIGHTHOUSE_PROGRAM}: {error}"),
+        Err(error) => {
+            println!("no Vive trackers: could not start {LIGHTHOUSE_PROGRAM}: {error}");
+            false
+        }
     }
 }
