@@ -1,22 +1,33 @@
 use crate::game::{
-    FrameView, GameFrame, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME, SwapchainInfo,
+    Buzz, FrameView, GameFrame, Hand, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME, Side,
+    SwapchainInfo, Tracking,
 };
-use yume_common::{Pose, Position, Rotation};
+use yume_common::{ControllerState, Pose, Position, Rotation};
 
 pub(crate) const REQUEST_SIZE: usize = 128;
-pub(crate) const HEAD_POSE_ANSWER_SIZE: usize = 1 + POSE_SIZE;
+pub(crate) const TRACKING_ANSWER_SIZE: usize = 3 * TRACKED_POSE_SIZE + 2 * INPUT_SIZE;
 
 const POSE_SIZE: usize = 28;
-const HEAD_POSE: u8 = 1;
+const TRACKED_POSE_SIZE: usize = 1 + POSE_SIZE;
+const INPUT_SIZE: usize = 20;
+const TRACKING: u8 = 1;
 const SWAPCHAIN_CREATED: u8 = 2;
 const SWAPCHAIN_DESTROYED: u8 = 3;
 const FRAME_ENDED: u8 = 4;
+const VIBRATION: u8 = 5;
+const LEFT: u8 = 1;
+const RIGHT: u8 = 2;
+const PRIMARY_BIT: u8 = 1;
+const SECONDARY_BIT: u8 = 2;
+const MENU_BIT: u8 = 4;
+const STICK_CLICK_BIT: u8 = 8;
 const TRACKED: u8 = 1;
 const NOT_TRACKED: u8 = 0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Request {
-    HeadPose,
+    Tracking,
+    Vibration(Buzz),
     SwapchainCreated {
         info: SwapchainInfo,
         image_count: usize,
@@ -28,23 +39,41 @@ pub(crate) enum Request {
 }
 
 struct Writer {
-    bytes: [u8; REQUEST_SIZE],
-    used: usize,
+    bytes: Vec<u8>,
 }
 
 impl Writer {
     fn put(&mut self, bytes: &[u8]) {
-        self.bytes[self.used..self.used + bytes.len()].copy_from_slice(bytes);
-        self.used += bytes.len();
+        self.bytes.extend_from_slice(bytes);
     }
 
-    fn put_head(&mut self, head: Option<Pose>) {
-        match head {
+    fn put_tracked_pose(&mut self, pose: Option<Pose>) {
+        match pose {
             Some(pose) => {
                 self.put(&[TRACKED]);
                 self.put(&pose_bytes(pose));
             }
-            None => self.put(&[NOT_TRACKED; 1 + POSE_SIZE]),
+            None => self.put(&[NOT_TRACKED; TRACKED_POSE_SIZE]),
+        }
+    }
+
+    fn put_input(&mut self, input: &ControllerState) {
+        let mut buttons = 0;
+        if input.primary_button {
+            buttons |= PRIMARY_BIT;
+        }
+        if input.secondary_button {
+            buttons |= SECONDARY_BIT;
+        }
+        if input.menu_button {
+            buttons |= MENU_BIT;
+        }
+        if input.stick_click {
+            buttons |= STICK_CLICK_BIT;
+        }
+        self.put(&[buttons, 0, 0, 0]);
+        for number in [input.trigger, input.grip, input.stick_x, input.stick_y] {
+            self.put(&number.to_le_bytes());
         }
     }
 }
@@ -65,6 +94,12 @@ impl Reader<'_> {
         self.take(1)[0]
     }
 
+    fn u16(&mut self) -> u16 {
+        let mut number = [0; 2];
+        number.copy_from_slice(self.take(2));
+        u16::from_le_bytes(number)
+    }
+
     fn u32(&mut self) -> u32 {
         let mut number = [0; 4];
         number.copy_from_slice(self.take(4));
@@ -83,7 +118,22 @@ impl Reader<'_> {
         f32::from_le_bytes(number)
     }
 
-    fn head(&mut self) -> Option<Option<Pose>> {
+    fn input(&mut self) -> ControllerState {
+        let buttons = self.u8();
+        self.take(3);
+        ControllerState {
+            primary_button: buttons & PRIMARY_BIT != 0,
+            secondary_button: buttons & SECONDARY_BIT != 0,
+            menu_button: buttons & MENU_BIT != 0,
+            stick_click: buttons & STICK_CLICK_BIT != 0,
+            trigger: self.f32(),
+            grip: self.f32(),
+            stick_x: self.f32(),
+            stick_y: self.f32(),
+        }
+    }
+
+    fn tracked_pose(&mut self) -> Option<Option<Pose>> {
         let tracked = self.u8();
         let pose = self.pose();
         match tracked {
@@ -129,12 +179,18 @@ fn pose_bytes(pose: Pose) -> [u8; POSE_SIZE] {
 }
 
 pub(crate) fn write_request(request: &Request) -> Option<[u8; REQUEST_SIZE]> {
-    let mut writer = Writer {
-        bytes: [0; REQUEST_SIZE],
-        used: 0,
-    };
+    let mut writer = Writer { bytes: Vec::new() };
     match request {
-        Request::HeadPose => writer.put(&[HEAD_POSE]),
+        Request::Tracking => writer.put(&[TRACKING]),
+        Request::Vibration(buzz) => {
+            let side = match buzz.side {
+                Side::Left => LEFT,
+                Side::Right => RIGHT,
+            };
+            writer.put(&[VIBRATION, side]);
+            writer.put(&buzz.strength.to_le_bytes());
+            writer.put(&buzz.length_millis.to_le_bytes());
+        }
         Request::SwapchainCreated { info, image_count } => {
             if *image_count == 0 || *image_count > MOST_IMAGES_IN_A_SWAPCHAIN {
                 return None;
@@ -156,7 +212,7 @@ pub(crate) fn write_request(request: &Request) -> Option<[u8; REQUEST_SIZE]> {
                 return None;
             }
             writer.put(&[FRAME_ENDED, frame.views.len() as u8]);
-            writer.put_head(frame.head);
+            writer.put_tracked_pose(frame.head);
             for view in &frame.views {
                 writer.put(&view.swapchain.to_le_bytes());
                 let numbers = [view.image, view.x, view.y, view.width, view.height];
@@ -166,13 +222,29 @@ pub(crate) fn write_request(request: &Request) -> Option<[u8; REQUEST_SIZE]> {
             }
         }
     }
-    Some(writer.bytes)
+    let mut bytes = [0; REQUEST_SIZE];
+    bytes[..writer.bytes.len()].copy_from_slice(&writer.bytes);
+    Some(bytes)
 }
 
 pub(crate) fn read_request(bytes: &[u8; REQUEST_SIZE]) -> Option<Request> {
     let mut reader = Reader { bytes, used: 0 };
     match reader.u8() {
-        HEAD_POSE => Some(Request::HeadPose),
+        TRACKING => Some(Request::Tracking),
+        VIBRATION => {
+            let side = match reader.u8() {
+                LEFT => Side::Left,
+                RIGHT => Side::Right,
+                _ => return None,
+            };
+            let strength = reader.f32();
+            let length_millis = reader.u16();
+            Some(Request::Vibration(Buzz {
+                side,
+                strength,
+                length_millis,
+            }))
+        }
         SWAPCHAIN_CREATED => {
             let image_count = reader.u8() as usize;
             if image_count == 0 || image_count > MOST_IMAGES_IN_A_SWAPCHAIN {
@@ -196,7 +268,7 @@ pub(crate) fn read_request(bytes: &[u8; REQUEST_SIZE]) -> Option<Request> {
             if view_count > MOST_VIEWS_IN_A_FRAME {
                 return None;
             }
-            let head = reader.head()?;
+            let head = reader.tracked_pose()?;
             let mut views = Vec::new();
             for _ in 0..view_count {
                 views.push(FrameView {
@@ -214,18 +286,36 @@ pub(crate) fn read_request(bytes: &[u8; REQUEST_SIZE]) -> Option<Request> {
     }
 }
 
-pub(crate) fn head_pose_answer(head: Option<Pose>) -> [u8; HEAD_POSE_ANSWER_SIZE] {
-    let mut bytes = [0; HEAD_POSE_ANSWER_SIZE];
-    if let Some(pose) = head {
-        bytes[0] = TRACKED;
-        bytes[1..].copy_from_slice(&pose_bytes(pose));
-    }
+pub(crate) fn tracking_answer(tracking: &Tracking) -> [u8; TRACKING_ANSWER_SIZE] {
+    let mut writer = Writer { bytes: Vec::new() };
+    writer.put_tracked_pose(tracking.head);
+    writer.put_tracked_pose(tracking.left.pose);
+    writer.put_tracked_pose(tracking.right.pose);
+    writer.put_input(&tracking.left.input);
+    writer.put_input(&tracking.right.input);
+    let mut bytes = [0; TRACKING_ANSWER_SIZE];
+    bytes.copy_from_slice(&writer.bytes);
     bytes
 }
 
-pub(crate) fn read_head_pose_answer(bytes: &[u8; HEAD_POSE_ANSWER_SIZE]) -> Option<Option<Pose>> {
+pub(crate) fn read_tracking_answer(bytes: &[u8; TRACKING_ANSWER_SIZE]) -> Option<Tracking> {
     let mut reader = Reader { bytes, used: 0 };
-    reader.head()
+    let head = reader.tracked_pose()?;
+    let left_pose = reader.tracked_pose()?;
+    let right_pose = reader.tracked_pose()?;
+    let left_input = reader.input();
+    let right_input = reader.input();
+    Some(Tracking {
+        head,
+        left: Hand {
+            pose: left_pose,
+            input: left_input,
+        },
+        right: Hand {
+            pose: right_pose,
+            input: right_input,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -270,34 +360,74 @@ mod tests {
         read_request(&write_request(request).unwrap())
     }
 
-    #[test]
-    fn a_tracked_head_round_trips() {
-        let bytes = head_pose_answer(Some(SAMPLE));
+    const PRESSED: ControllerState = ControllerState {
+        primary_button: true,
+        secondary_button: false,
+        menu_button: true,
+        stick_click: false,
+        trigger: 0.75,
+        grip: 0.25,
+        stick_x: -0.5,
+        stick_y: 1.0,
+    };
 
-        assert_eq!(bytes[0], 1);
-        assert_eq!(read_head_pose_answer(&bytes), Some(Some(SAMPLE)));
+    #[test]
+    fn tracking_with_everything_round_trips() {
+        let tracking = Tracking {
+            head: Some(SAMPLE),
+            left: Hand {
+                pose: Some(Pose::IDENTITY),
+                input: PRESSED,
+            },
+            right: Hand {
+                pose: None,
+                input: ControllerState::RELEASED,
+            },
+        };
+
+        let bytes = tracking_answer(&tracking);
+
+        assert_eq!(read_tracking_answer(&bytes), Some(tracking));
     }
 
     #[test]
-    fn a_head_that_is_not_tracked_round_trips() {
-        let bytes = head_pose_answer(None);
+    fn tracking_of_nothing_is_all_zeros() {
+        let bytes = tracking_answer(&Tracking::NOTHING);
 
-        assert_eq!(bytes, [0; HEAD_POSE_ANSWER_SIZE]);
-        assert_eq!(read_head_pose_answer(&bytes), Some(None));
+        assert_eq!(bytes, [0; TRACKING_ANSWER_SIZE]);
+        assert_eq!(read_tracking_answer(&bytes), Some(Tracking::NOTHING));
     }
 
     #[test]
-    fn an_answer_that_starts_with_an_unknown_byte_is_refused() {
-        let mut bytes = head_pose_answer(Some(SAMPLE));
+    fn an_answer_with_an_unknown_tracked_byte_is_refused() {
+        let mut bytes = tracking_answer(&Tracking::head_only(Some(SAMPLE)));
         bytes[0] = 7;
 
-        assert_eq!(read_head_pose_answer(&bytes), None);
+        assert_eq!(read_tracking_answer(&bytes), None);
+    }
+
+    #[test]
+    fn each_button_has_its_own_bit() {
+        let mut only_stick_click = ControllerState::RELEASED;
+        only_stick_click.stick_click = true;
+        let mut tracking = Tracking::NOTHING;
+        tracking.right.input = only_stick_click;
+
+        let answer = read_tracking_answer(&tracking_answer(&tracking)).unwrap();
+
+        assert_eq!(answer.right.input, only_stick_click);
+        assert_eq!(answer.left.input, ControllerState::RELEASED);
     }
 
     #[test]
     fn every_request_round_trips() {
         let requests = [
-            Request::HeadPose,
+            Request::Tracking,
+            Request::Vibration(Buzz {
+                side: Side::Right,
+                strength: 0.5,
+                length_millis: 300,
+            }),
             Request::SwapchainCreated {
                 info: INFO,
                 image_count: 3,
@@ -320,8 +450,21 @@ mod tests {
 
     #[test]
     fn a_request_of_an_unknown_kind_is_refused() {
-        let mut bytes = write_request(&Request::HeadPose).unwrap();
+        let mut bytes = write_request(&Request::Tracking).unwrap();
         bytes[0] = 99;
+
+        assert_eq!(read_request(&bytes), None);
+    }
+
+    #[test]
+    fn a_vibration_for_an_unknown_hand_is_refused() {
+        let buzz = Buzz {
+            side: Side::Left,
+            strength: 1.0,
+            length_millis: 20,
+        };
+        let mut bytes = write_request(&Request::Vibration(buzz)).unwrap();
+        bytes[1] = 9;
 
         assert_eq!(read_request(&bytes), None);
     }

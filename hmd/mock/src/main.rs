@@ -84,11 +84,12 @@ fn report_line(mock: &Mock, now: HmdTime) -> String {
         None => String::from("none yet"),
     };
     format!(
-        "PC: {pc} | poses sent: {} | pictures shown: {} | picture: {size} | broken frames: {} | incomplete frames: {}",
+        "PC: {pc} | poses sent: {} | pictures shown: {} | picture: {size} | broken frames: {} | incomplete frames: {} | vibrations: {}",
         mock.poses_sent(),
         mock.pictures_shown(),
         mock.broken_frames(),
         mock.incomplete_frames(),
+        mock.vibrations(),
     )
 }
 

@@ -1,8 +1,60 @@
 use std::os::fd::OwnedFd;
-use yume_common::Pose;
+use yume_common::{ControllerState, Pose};
 
 pub const MOST_IMAGES_IN_A_SWAPCHAIN: usize = 8;
 pub const MOST_VIEWS_IN_A_FRAME: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hand {
+    pub pose: Option<Pose>,
+    pub input: ControllerState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tracking {
+    pub head: Option<Pose>,
+    pub left: Hand,
+    pub right: Hand,
+}
+
+impl Hand {
+    pub const MISSING: Hand = Hand {
+        pose: None,
+        input: ControllerState::RELEASED,
+    };
+}
+
+impl Tracking {
+    pub const NOTHING: Tracking = Tracking::head_only(None);
+
+    pub const fn head_only(head: Option<Pose>) -> Tracking {
+        Tracking {
+            head,
+            left: Hand::MISSING,
+            right: Hand::MISSING,
+        }
+    }
+
+    pub fn hand(&self, side: Side) -> &Hand {
+        match side {
+            Side::Left => &self.left,
+            Side::Right => &self.right,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Buzz {
+    pub side: Side,
+    pub strength: f32,
+    pub length_millis: u16,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwapchainInfo {
@@ -44,6 +96,10 @@ pub enum GameEvent {
     FrameEnded {
         game: u64,
         frame: GameFrame,
+    },
+    Vibration {
+        game: u64,
+        buzz: Buzz,
     },
     GameLeft {
         game: u64,

@@ -1,6 +1,6 @@
 use crate::IpcError;
-use crate::game::{GameFrame, MOST_IMAGES_IN_A_SWAPCHAIN, SwapchainInfo};
-use crate::wire::{HEAD_POSE_ANSWER_SIZE, Request, read_head_pose_answer, write_request};
+use crate::game::{Buzz, GameFrame, MOST_IMAGES_IN_A_SWAPCHAIN, SwapchainInfo, Tracking};
+use crate::wire::{Request, TRACKING_ANSWER_SIZE, read_tracking_answer, write_request};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use std::io::{self, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
@@ -31,15 +31,23 @@ impl IpcClient {
         Ok(IpcClient { stream })
     }
 
-    pub fn head_pose(&mut self) -> Result<Option<Pose>, IpcError> {
-        self.send(&Request::HeadPose, &[])?;
-        let mut answer = [0; HEAD_POSE_ANSWER_SIZE];
+    pub fn tracking(&mut self) -> Result<Tracking, IpcError> {
+        self.send(&Request::Tracking, &[])?;
+        let mut answer = [0; TRACKING_ANSWER_SIZE];
         let received = self.stream.read_exact(&mut answer);
         received.map_err(why_talking_failed)?;
-        match read_head_pose_answer(&answer) {
-            Some(head) => Ok(head),
+        match read_tracking_answer(&answer) {
+            Some(tracking) => Ok(tracking),
             None => Err(IpcError::BadAnswer),
         }
+    }
+
+    pub fn head_pose(&mut self) -> Result<Option<Pose>, IpcError> {
+        Ok(self.tracking()?.head)
+    }
+
+    pub fn vibrate(&mut self, buzz: Buzz) -> Result<(), IpcError> {
+        self.send(&Request::Vibration(buzz), &[])
     }
 
     pub fn share_swapchain(

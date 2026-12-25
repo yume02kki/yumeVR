@@ -1,4 +1,4 @@
-//! The server listens on a Unix socket. A game's runtime connects, asks for the head pose and
+//! The server listens on a Unix socket. A game's runtime connects, asks where the head and hands are and
 //! tells the server about its swapchains and finished frames.
 
 mod client;
@@ -10,8 +10,8 @@ mod wire;
 
 pub use client::{DEFAULT_ANSWER_WAIT, IpcClient};
 pub use game::{
-    FrameView, GameEvent, GameFrame, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME,
-    SwapchainInfo,
+    Buzz, FrameView, GameEvent, GameFrame, Hand, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME,
+    Side, SwapchainInfo, Tracking,
 };
 pub use ipc_error::IpcError;
 pub use server::IpcServer;

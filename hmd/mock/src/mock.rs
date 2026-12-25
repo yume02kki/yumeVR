@@ -1,4 +1,6 @@
-use crate::movement::{POSES_PER_SECOND, head_pose_at};
+use crate::movement::{
+    POSES_PER_SECOND, head_pose_at, left_hand_pose_at, right_grip_at, right_hand_pose_at,
+};
 use yume_common::{ControllerState, HmdTime};
 use yume_net::{Connection, NetError};
 use yume_protocol::{Message, PoseMessage, Received};
@@ -15,6 +17,7 @@ pub struct Mock {
     newest_picture: Option<Picture>,
     pictures_shown: u64,
     broken_frames: u64,
+    vibrations: u64,
 }
 
 impl Mock {
@@ -28,6 +31,7 @@ impl Mock {
             newest_picture: None,
             pictures_shown: 0,
             broken_frames: 0,
+            vibrations: 0,
         })
     }
 
@@ -58,6 +62,10 @@ impl Mock {
         self.broken_frames
     }
 
+    pub fn vibrations(&self) -> u64 {
+        self.vibrations
+    }
+
     pub fn incomplete_frames(&self) -> u64 {
         self.connection.incomplete_messages()
     }
@@ -78,6 +86,10 @@ impl Mock {
     }
 
     fn handle(&mut self, received: Received) {
+        if let Message::Vibration(_) = received.message {
+            self.vibrations += 1;
+            return;
+        }
         let Message::VideoFrame(frame) = received.message else {
             return;
         };
@@ -108,12 +120,14 @@ impl Mock {
     }
 
     fn send_next_pose(&mut self, now: HmdTime) -> Result<(), NetError> {
+        let mut right_input = ControllerState::RELEASED;
+        right_input.grip = right_grip_at(self.poses_sent);
         let pose = PoseMessage {
             left_input: ControllerState::RELEASED,
-            right_input: ControllerState::RELEASED,
+            right_input,
             head: Some(head_pose_at(self.poses_sent)),
-            left_controller: None,
-            right_controller: None,
+            left_controller: Some(left_hand_pose_at(self.poses_sent)),
+            right_controller: Some(right_hand_pose_at(self.poses_sent)),
         };
         self.connection.send(&Message::Pose(pose), now.as_nanos())?;
         self.poses_sent += 1;
@@ -339,5 +353,37 @@ mod tests {
 
         assert!(good_pictures > 200, "only {good_pictures} of 300 were good");
         assert!(mock.is_connected(at(299 * 33_000_000)));
+    }
+
+    #[test]
+    fn both_hands_are_sent_and_the_right_one_squeezes_at_the_start() {
+        let (mut mock, mut pc) = mock_and_pc();
+
+        mock.step(at(0)).unwrap();
+
+        let received = pc.poll(0).unwrap().unwrap();
+        let Message::Pose(pose) = received.message else {
+            panic!("expected a pose");
+        };
+        assert_eq!(pose.left_controller, Some(left_hand_pose_at(0)));
+        assert_eq!(pose.right_controller, Some(right_hand_pose_at(0)));
+        assert_eq!(pose.right_input.grip, 1.0);
+        assert_eq!(pose.left_input, ControllerState::RELEASED);
+    }
+
+    #[test]
+    fn vibrations_from_the_pc_are_counted() {
+        let (mut mock, mut pc) = mock_and_pc();
+        let vibration = Message::Vibration(yume_protocol::Vibration {
+            controller: yume_protocol::Controller::Right,
+            strength: 1.0,
+            length_millis: 20,
+        });
+
+        pc.send(&vibration, 0).unwrap();
+        pc.send(&vibration, 0).unwrap();
+        mock.step(at(0)).unwrap();
+
+        assert_eq!(mock.vibrations(), 2);
     }
 }

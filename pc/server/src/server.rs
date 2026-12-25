@@ -4,9 +4,9 @@ use crate::video_stream::{VideoStream, nanos_between};
 use std::time::Instant;
 use yume_common::{PcTime, Pose};
 use yume_compositor::Compositor;
-use yume_ipc::GameEvent;
+use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
 use yume_net::{Connection, NetError};
-use yume_protocol::{Message, PoseMessage, Received, VideoFrame};
+use yume_protocol::{Controller, Message, PoseMessage, Received, Vibration, VideoFrame};
 use yume_video::VideoError;
 
 #[derive(Debug)]
@@ -42,10 +42,55 @@ impl Server {
         self.games = Games::new(Some(compositor));
     }
 
-    pub fn handle_game_events(&mut self, events: Vec<GameEvent>) {
+    pub fn handle_game_events(
+        &mut self,
+        events: Vec<GameEvent>,
+        now: PcTime,
+    ) -> Result<(), ServerError> {
         for event in events {
-            self.games.handle(event);
+            match event {
+                GameEvent::Vibration { buzz, .. } => self.send_vibration(buzz, now)?,
+                other => self.games.handle(other),
+            }
         }
+        Ok(())
+    }
+
+    pub fn tracking(&self, now: PcTime) -> Tracking {
+        let Some(pose) = self.newest_pose else {
+            return Tracking::NOTHING;
+        };
+        if !self.connection.is_connected(now.as_nanos()) {
+            return Tracking::NOTHING;
+        }
+        Tracking {
+            head: pose.head,
+            left: Hand {
+                pose: pose.left_controller,
+                input: pose.left_input,
+            },
+            right: Hand {
+                pose: pose.right_controller,
+                input: pose.right_input,
+            },
+        }
+    }
+
+    fn send_vibration(&mut self, buzz: Buzz, now: PcTime) -> Result<(), ServerError> {
+        if !self.connection.is_connected(now.as_nanos()) {
+            return Ok(());
+        }
+        let controller = match buzz.side {
+            Side::Left => Controller::Left,
+            Side::Right => Controller::Right,
+        };
+        let message = Message::Vibration(Vibration {
+            controller,
+            strength: buzz.strength,
+            length_millis: buzz.length_millis,
+        });
+        let sent = self.connection.send(&message, now.as_nanos());
+        sent.map_err(ServerError::Net)
     }
 
     pub fn is_showing_a_game(&self) -> bool {
@@ -338,5 +383,72 @@ mod tests {
         assert_eq!(frames.len(), 1);
         let decoded = Decoder::new().unwrap().decode(&frames[0].h264).unwrap();
         assert!(decoded.is_some());
+    }
+
+    fn pose_with_a_squeezing_right_hand() -> Message {
+        let mut squeezing = ControllerState::RELEASED;
+        squeezing.grip = 1.0;
+        let mut hand = Pose::IDENTITY;
+        hand.position.x = 0.25;
+        Message::Pose(PoseMessage {
+            left_input: ControllerState::RELEASED,
+            right_input: squeezing,
+            head: Some(Pose::IDENTITY),
+            left_controller: None,
+            right_controller: Some(hand),
+        })
+    }
+
+    #[test]
+    fn games_are_told_where_the_hands_are_and_what_is_pressed() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        send(&mut hmd, &pose_with_a_squeezing_right_hand(), 1);
+        server.step(at(0)).unwrap();
+
+        let tracking = server.tracking(at(0));
+
+        assert_eq!(tracking.head, Some(Pose::IDENTITY));
+        assert_eq!(tracking.left, Hand::MISSING);
+        assert_eq!(tracking.right.input.grip, 1.0);
+        assert_eq!(tracking.right.pose.unwrap().position.x, 0.25);
+    }
+
+    #[test]
+    fn games_are_told_nothing_is_tracked_once_the_hmd_is_gone() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        send(&mut hmd, &pose_with_a_squeezing_right_hand(), 1);
+        server.step(at(0)).unwrap();
+
+        assert_eq!(server.tracking(at(4 * SECOND)), Tracking::NOTHING);
+    }
+
+    #[test]
+    fn a_vibration_from_a_game_is_sent_to_the_hmd() {
+        let (mut server, mut hmd) = server_and_hmd();
+        hmd.send(&pose_with_head_at_x(0.0), 0).unwrap();
+        server.step(at(0)).unwrap();
+        let buzz = Buzz {
+            side: Side::Right,
+            strength: 0.5,
+            length_millis: 40,
+        };
+        let events = vec![GameEvent::Vibration { game: 1, buzz }];
+
+        server.handle_game_events(events, at(0)).unwrap();
+
+        let mut vibrations = Vec::new();
+        while let Some(received) = hmd.poll(0).unwrap() {
+            if let Message::Vibration(vibration) = received.message {
+                vibrations.push(vibration);
+            }
+        }
+        assert_eq!(
+            vibrations,
+            [Vibration {
+                controller: Controller::Right,
+                strength: 0.5,
+                length_millis: 40
+            }]
+        );
     }
 }

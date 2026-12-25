@@ -1,5 +1,5 @@
-use crate::game::{GameEvent, MOST_IMAGES_IN_A_SWAPCHAIN};
-use crate::wire::{REQUEST_SIZE, Request, head_pose_answer, read_request};
+use crate::game::{GameEvent, MOST_IMAGES_IN_A_SWAPCHAIN, Tracking};
+use crate::wire::{REQUEST_SIZE, Request, read_request, tracking_answer};
 use rustix::io::Errno;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
 use std::collections::VecDeque;
@@ -8,7 +8,6 @@ use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use yume_common::Pose;
 
 const RECEIVE_BUFFER_SIZE: usize = 1024;
 
@@ -48,12 +47,12 @@ impl IpcServer {
         self.clients.len()
     }
 
-    pub fn answer_requests(&mut self, head: Option<Pose>) -> Vec<GameEvent> {
+    pub fn answer_requests(&mut self, tracking: &Tracking) -> Vec<GameEvent> {
         self.accept_new_clients();
         let mut events = Vec::new();
         let mut still_here = Vec::new();
         for mut client in self.clients.drain(..) {
-            if client.answer(head, &mut events) {
+            if client.answer(tracking, &mut events) {
                 still_here.push(client);
             } else {
                 events.push(GameEvent::GameLeft { game: client.game });
@@ -85,7 +84,7 @@ impl Drop for IpcServer {
 }
 
 impl Client {
-    fn answer(&mut self, head: Option<Pose>, events: &mut Vec<GameEvent>) -> bool {
+    fn answer(&mut self, tracking: &Tracking, events: &mut Vec<GameEvent>) -> bool {
         let still_connected = self.receive_everything();
         while self.unread.len() >= REQUEST_SIZE {
             let mut bytes = [0; REQUEST_SIZE];
@@ -94,7 +93,7 @@ impl Client {
             let Some(request) = read_request(&bytes) else {
                 return false;
             };
-            if !self.handle(request, head, events) {
+            if !self.handle(request, tracking, events) {
                 return false;
             }
         }
@@ -129,13 +128,16 @@ impl Client {
     fn handle(
         &mut self,
         request: Request,
-        head: Option<Pose>,
+        tracking: &Tracking,
         events: &mut Vec<GameEvent>,
     ) -> bool {
         let game = self.game;
         match request {
-            Request::HeadPose => {
-                return self.stream.write_all(&head_pose_answer(head)).is_ok();
+            Request::Tracking => {
+                return self.stream.write_all(&tracking_answer(tracking)).is_ok();
+            }
+            Request::Vibration(buzz) => {
+                events.push(GameEvent::Vibration { game, buzz });
             }
             Request::SwapchainCreated { info, image_count } => {
                 if self.images.len() < image_count {
@@ -158,13 +160,14 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FrameView, GameFrame, IpcClient, IpcError, SwapchainInfo};
+    use crate::{Buzz, FrameView, GameFrame, Hand, IpcClient, IpcError, Side, SwapchainInfo};
     use std::fs::File;
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
+    use yume_common::ControllerState;
     use yume_common::Pose;
 
     const SHORT_WAIT: Duration = Duration::from_millis(200);
@@ -185,7 +188,7 @@ mod tests {
 
     fn answer_for_a_while(server: &mut IpcServer, head: Option<Pose>) {
         for _ in 0..50 {
-            server.answer_requests(head);
+            server.answer_requests(&Tracking::head_only(head));
             sleep(Duration::from_millis(1));
         }
     }
@@ -247,7 +250,7 @@ mod tests {
         let socket_path = unused_socket_path();
         let mut server = IpcServer::listen(&socket_path).unwrap();
         let mut client = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
-        server.answer_requests(None);
+        server.answer_requests(&Tracking::NOTHING);
 
         drop(server);
 
@@ -272,11 +275,11 @@ mod tests {
         let socket_path = unused_socket_path();
         let mut server = IpcServer::listen(&socket_path).unwrap();
         let client = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
-        server.answer_requests(None);
+        server.answer_requests(&Tracking::NOTHING);
         assert_eq!(server.client_count(), 1);
 
         drop(client);
-        server.answer_requests(None);
+        server.answer_requests(&Tracking::NOTHING);
 
         assert_eq!(server.client_count(), 0);
     }
@@ -288,7 +291,7 @@ mod tests {
         let mut rubbish_sender = UnixStream::connect(&socket_path).unwrap();
         rubbish_sender.write_all(&[99; REQUEST_SIZE]).unwrap();
 
-        server.answer_requests(None);
+        server.answer_requests(&Tracking::NOTHING);
 
         assert_eq!(server.client_count(), 0);
     }
@@ -370,7 +373,7 @@ mod tests {
         let images = [files[0].as_fd(), files[1].as_fd()];
 
         client.share_swapchain(INFO, &images).unwrap();
-        let mut events = server.answer_requests(None);
+        let mut events = server.answer_requests(&Tracking::NOTHING);
 
         assert_eq!(events.len(), 1);
         let Some(GameEvent::SwapchainCreated { game, info, images }) = events.pop() else {
@@ -394,7 +397,7 @@ mod tests {
 
         client.share_swapchain(INFO, &[files[0].as_fd()]).unwrap();
         client.share_swapchain(other, &[files[1].as_fd()]).unwrap();
-        let events = server.answer_requests(None);
+        let events = server.answer_requests(&Tracking::NOTHING);
 
         let mut seen = Vec::new();
         for event in events {
@@ -424,7 +427,7 @@ mod tests {
         let bytes = crate::wire::write_request(&request).unwrap();
         liar.write_all(&bytes).unwrap();
 
-        let events = server.answer_requests(None);
+        let events = server.answer_requests(&Tracking::NOTHING);
 
         assert_eq!(server.client_count(), 0);
         assert!(matches!(events[..], [GameEvent::GameLeft { game: 1 }]));
@@ -447,7 +450,7 @@ mod tests {
 
         client.end_frame(frame.clone()).unwrap();
         client.forget_swapchain(7).unwrap();
-        let events = server.answer_requests(None);
+        let events = server.answer_requests(&Tracking::NOTHING);
 
         assert_eq!(events.len(), 2);
         let GameEvent::FrameEnded {
@@ -474,9 +477,9 @@ mod tests {
         let bytes = crate::wire::write_request(&request).unwrap();
 
         slow_sender.write_all(&bytes[..50]).unwrap();
-        let after_the_first_piece = server.answer_requests(None);
+        let after_the_first_piece = server.answer_requests(&Tracking::NOTHING);
         slow_sender.write_all(&bytes[50..]).unwrap();
-        let after_the_rest = server.answer_requests(None);
+        let after_the_rest = server.answer_requests(&Tracking::NOTHING);
 
         assert!(after_the_first_piece.is_empty());
         assert!(matches!(
@@ -491,11 +494,11 @@ mod tests {
         let mut server = IpcServer::listen(&socket_path).unwrap();
         let first = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
         let mut second = IpcClient::connect(&socket_path, SHORT_WAIT).unwrap();
-        server.answer_requests(None);
+        server.answer_requests(&Tracking::NOTHING);
 
         drop(first);
         second.forget_swapchain(3).unwrap();
-        let events = server.answer_requests(None);
+        let events = server.answer_requests(&Tracking::NOTHING);
 
         assert_eq!(events.len(), 2);
         assert!(matches!(events[0], GameEvent::GameLeft { game: 1 }));
@@ -503,5 +506,52 @@ mod tests {
             events[1],
             GameEvent::SwapchainDestroyed { game: 2, handle: 3 }
         ));
+    }
+
+    #[test]
+    fn a_client_gets_the_hands_the_server_has() {
+        let (mut server, mut client) = connected_pair();
+        let mut squeezing = ControllerState::RELEASED;
+        squeezing.grip = 1.0;
+        let tracking = Tracking {
+            head: head_at_x(0.5),
+            left: Hand::MISSING,
+            right: Hand {
+                pose: head_at_x(0.75),
+                input: squeezing,
+            },
+        };
+        let asking = std::thread::spawn(move || client.tracking().unwrap());
+
+        for _ in 0..50 {
+            server.answer_requests(&tracking);
+            sleep(Duration::from_millis(1));
+        }
+
+        assert_eq!(asking.join().unwrap(), tracking);
+    }
+
+    #[test]
+    fn a_vibration_reaches_the_server() {
+        let (mut server, mut client) = connected_pair();
+        let buzz = Buzz {
+            side: Side::Left,
+            strength: 0.75,
+            length_millis: 40,
+        };
+
+        client.vibrate(buzz).unwrap();
+        let events = server.answer_requests(&Tracking::NOTHING);
+
+        let [
+            GameEvent::Vibration {
+                game: 1,
+                buzz: arrived,
+            },
+        ] = &events[..]
+        else {
+            panic!("expected one vibration");
+        };
+        assert_eq!(*arrived, buzz);
     }
 }

@@ -61,6 +61,7 @@ impl Games {
                     self.newest = Some(NewestFrame { game, frame });
                 }
             }
+            GameEvent::Vibration { .. } => {}
             GameEvent::GameLeft { game } => {
                 self.stop_showing(game);
                 if let Some(compositor) = &mut self.compositor {

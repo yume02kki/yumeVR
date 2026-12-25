@@ -72,8 +72,10 @@ fn run(mut server: Server, mut ipc: IpcServer) {
             Err(ServerError::Net(error)) => println!("network error: {error:?}"),
             Err(ServerError::Video(error)) => println!("video error: {error:?}"),
         }
-        let game_events = ipc.answer_requests(server.status(now).head);
-        server.handle_game_events(game_events);
+        let game_events = ipc.answer_requests(&server.tracking(now));
+        if let Err(error) = server.handle_game_events(game_events, now) {
+            println!("could not pass a game's vibration on: {error:?}");
+        }
         if now.nanos_since(last_status) >= STATUS_INTERVAL_NANOS {
             let games = ipc.client_count();
             let showing = match server.is_showing_a_game() {

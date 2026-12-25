@@ -774,7 +774,7 @@ mod tests {
             test(&mut Runtime::new(socket_path));
         });
         while !running.is_finished() {
-            server.answer_requests(head);
+            server.answer_requests(&yume_ipc::Tracking::head_only(head));
             sleep(Duration::from_millis(1));
         }
         running.join().unwrap();
