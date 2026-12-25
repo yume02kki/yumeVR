@@ -1,3 +1,4 @@
+mod games;
 mod server;
 mod status;
 mod test_picture;
@@ -6,7 +7,9 @@ mod video_stream;
 use server::{Server, ServerError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use yume_common::PcTime;
+use yume_compositor::Compositor;
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, DEFAULT_UDP_PORT, UdpLink};
 
@@ -25,13 +28,17 @@ fn main() {
             return;
         }
     };
-    let server = match Server::new(Connection::new(Box::new(link))) {
+    let mut server = match Server::new(Connection::new(Box::new(link))) {
         Ok(server) => server,
         Err(error) => {
             println!("could not start the video encoder: {error:?}");
             return;
         }
     };
+    match Compositor::new(PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32) {
+        Ok(compositor) => server.show_games_with(compositor),
+        Err(error) => println!("games will not be shown, because Vulkan did not start: {error:?}"),
+    }
     let socket_path = default_socket_path();
     let ipc = match IpcServer::listen(&socket_path) {
         Ok(ipc) => ipc,
@@ -65,11 +72,16 @@ fn run(mut server: Server, mut ipc: IpcServer) {
             Err(ServerError::Net(error)) => println!("network error: {error:?}"),
             Err(ServerError::Video(error)) => println!("video error: {error:?}"),
         }
-        ipc.answer_requests(server.status(now).head);
+        let game_events = ipc.answer_requests(server.status(now).head);
+        server.handle_game_events(game_events);
         if now.nanos_since(last_status) >= STATUS_INTERVAL_NANOS {
             let games = ipc.client_count();
+            let showing = match server.is_showing_a_game() {
+                true => "a game",
+                false => "the test picture",
+            };
             println!(
-                "{} | games: {games}",
+                "{} | games: {games} | showing: {showing}",
                 status::status_line(&server.status(now))
             );
             last_status = now;

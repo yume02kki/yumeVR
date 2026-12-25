@@ -8,4 +8,5 @@ yume-common = { path = "../../shared/common" }
 yume-protocol = { path = "../../shared/protocol" }
 yume-net = { path = "../../shared/net" }
 yume-ipc = { path = "../ipc" }
+yume-compositor = { path = "../compositor" }
 yume-video = { path = "../../shared/video" }

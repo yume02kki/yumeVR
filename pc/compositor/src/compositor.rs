@@ -1,0 +1,567 @@
+//! Every Vulkan object here is created by the compositor on its own device and destroyed by it.
+//! The file descriptors it is given must be image memory exported by the same graphics card, with
+//! the size and memory type that come with them. A wrong descriptor is refused by Vulkan, not
+//! used.
+
+use crate::layout::{Area, area_for_view, is_inside, without_alpha};
+use ash::vk;
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+
+const RGBA_SRGB: u32 = 43;
+const BGRA_SRGB: u32 = 50;
+const LARGEST_SIDE: u32 = 16_384;
+const BLACK: vk::ClearColorValue = vk::ClearColorValue {
+    float32: [0.0, 0.0, 0.0, 1.0],
+};
+const WHOLE_IMAGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+const ONE_LAYER: vk::ImageSubresourceLayers = vk::ImageSubresourceLayers {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    mip_level: 0,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+
+#[derive(Debug)]
+pub enum CompositorError {
+    NoGraphicsCard,
+    BadSwapchain,
+    UnknownImage,
+    BadView,
+    Vulkan(String),
+}
+
+impl From<vk::Result> for CompositorError {
+    fn from(error: vk::Result) -> CompositorError {
+        CompositorError::Vulkan(format!("{error:?}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwapchainKey {
+    pub game: u64,
+    pub handle: u64,
+}
+
+pub struct SourceImages {
+    pub width: u32,
+    pub height: u32,
+    pub vulkan_format: u32,
+    pub memory_size: u64,
+    pub memory_type: u32,
+    pub files: Vec<OwnedFd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceView {
+    pub swapchain: SwapchainKey,
+    pub image: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct Compositor {
+    instance: ash::Instance,
+    device: ash::Device,
+    physical_device: vk::PhysicalDevice,
+    queue: vk::Queue,
+    queue_family: u32,
+    command_pool: vk::CommandPool,
+    commands: vk::CommandBuffer,
+    width: u32,
+    height: u32,
+    frame: vk::Image,
+    frame_memory: vk::DeviceMemory,
+    readback: vk::Buffer,
+    readback_memory: vk::DeviceMemory,
+    swapchains: Vec<Imported>,
+}
+
+struct Imported {
+    key: SwapchainKey,
+    width: u32,
+    height: u32,
+    images: Vec<vk::Image>,
+    memories: Vec<vk::DeviceMemory>,
+}
+
+struct Blit {
+    image: vk::Image,
+    from: Area,
+    to: Area,
+}
+
+impl Compositor {
+    pub fn new(width: u32, height: u32) -> Result<Compositor, CompositorError> {
+        let entry = ash::Entry::linked();
+        let application = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
+        let instance_info = vk::InstanceCreateInfo::default().application_info(&application);
+        let instance = unsafe { entry.create_instance(&instance_info, None) }?;
+        let physical_devices = unsafe { instance.enumerate_physical_devices() }?;
+        let Some(physical_device) = physical_devices.first().copied() else {
+            return Err(CompositorError::NoGraphicsCard);
+        };
+        let Some(queue_family) = graphics_queue_family(&instance, physical_device) else {
+            return Err(CompositorError::NoGraphicsCard);
+        };
+        let priorities = [1.0];
+        let queue_info = vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(queue_family)
+            .queue_priorities(&priorities);
+        let queue_infos = [queue_info];
+        let extensions = [ash::khr::external_memory_fd::NAME.as_ptr()];
+        let device_info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queue_infos)
+            .enabled_extension_names(&extensions);
+        let device = unsafe { instance.create_device(physical_device, &device_info, None) }?;
+        let queue = unsafe { device.get_device_queue(queue_family, 0) };
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(queue_family)
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        let command_pool = unsafe { device.create_command_pool(&pool_info, None) }?;
+        let buffer_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(command_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        let commands = unsafe { device.allocate_command_buffers(&buffer_info) }?[0];
+        let mut compositor = Compositor {
+            instance,
+            device,
+            physical_device,
+            queue,
+            queue_family,
+            command_pool,
+            commands,
+            width,
+            height,
+            frame: vk::Image::null(),
+            frame_memory: vk::DeviceMemory::null(),
+            readback: vk::Buffer::null(),
+            readback_memory: vk::DeviceMemory::null(),
+            swapchains: Vec::new(),
+        };
+        compositor.create_frame()?;
+        compositor.create_readback()?;
+        Ok(compositor)
+    }
+
+    pub fn add_swapchain(
+        &mut self,
+        key: SwapchainKey,
+        source: SourceImages,
+    ) -> Result<(), CompositorError> {
+        let known_format = source.vulkan_format == RGBA_SRGB || source.vulkan_format == BGRA_SRGB;
+        let has_a_size = source.width > 0 && source.height > 0;
+        let fits = source.width <= LARGEST_SIDE && source.height <= LARGEST_SIDE;
+        if !known_format || !has_a_size || !fits || source.files.is_empty() {
+            return Err(CompositorError::BadSwapchain);
+        }
+        self.remove_swapchain(key);
+        let mut imported = Imported {
+            key,
+            width: source.width,
+            height: source.height,
+            images: Vec::new(),
+            memories: Vec::new(),
+        };
+        let outcome = self.import(&mut imported, source);
+        if outcome.is_err() {
+            self.destroy(&imported);
+            return outcome;
+        }
+        self.swapchains.push(imported);
+        Ok(())
+    }
+
+    pub fn remove_swapchain(&mut self, key: SwapchainKey) {
+        let found = self.swapchains.iter().position(|known| known.key == key);
+        if let Some(index) = found {
+            let removed = self.swapchains.remove(index);
+            self.destroy(&removed);
+        }
+    }
+
+    pub fn remove_game(&mut self, game: u64) {
+        let mut kept = Vec::new();
+        for swapchain in self.swapchains.drain(..) {
+            if swapchain.key.game == game {
+                destroy_imported(&self.device, &swapchain);
+            } else {
+                kept.push(swapchain);
+            }
+        }
+        self.swapchains = kept;
+    }
+
+    pub fn merge(&mut self, views: &[SourceView]) -> Result<Vec<u8>, CompositorError> {
+        let mut blits = Vec::new();
+        for (index, view) in views.iter().enumerate() {
+            let to = area_for_view(index as u32, views.len() as u32, self.width, self.height);
+            blits.push(self.blit_for(view, to)?);
+        }
+        self.record(&blits)?;
+        let command_list = [self.commands];
+        let submit = vk::SubmitInfo::default().command_buffers(&command_list);
+        unsafe {
+            self.device
+                .queue_submit(self.queue, &[submit], vk::Fence::null())?;
+            self.device.queue_wait_idle(self.queue)?;
+        }
+        self.read_frame()
+    }
+
+    fn blit_for(&self, view: &SourceView, to: Area) -> Result<Blit, CompositorError> {
+        let found = self
+            .swapchains
+            .iter()
+            .find(|known| known.key == view.swapchain);
+        let Some(swapchain) = found else {
+            return Err(CompositorError::UnknownImage);
+        };
+        let Some(image) = swapchain.images.get(view.image as usize) else {
+            return Err(CompositorError::UnknownImage);
+        };
+        let from = Area {
+            x: view.x,
+            y: view.y,
+            width: view.width,
+            height: view.height,
+        };
+        if !is_inside(from, swapchain.width, swapchain.height) {
+            return Err(CompositorError::BadView);
+        }
+        Ok(Blit {
+            image: *image,
+            from,
+            to,
+        })
+    }
+
+    fn record(&self, blits: &[Blit]) -> Result<(), CompositorError> {
+        let mut sources: Vec<vk::Image> = Vec::new();
+        for blit in blits {
+            if !sources.contains(&blit.image) {
+                sources.push(blit.image);
+            }
+        }
+        let begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        let frame_to_draw_into = self.frame_change(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        );
+        let frame_to_read_from = self.frame_change(
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        );
+        let mut take_from_the_game = Vec::new();
+        let mut give_back_to_the_game = Vec::new();
+        for source in &sources {
+            let ours = self.queue_family;
+            let theirs = vk::QUEUE_FAMILY_EXTERNAL;
+            take_from_the_game.push(source_change(*source, theirs, ours));
+            give_back_to_the_game.push(source_change(*source, ours, theirs));
+        }
+        unsafe {
+            self.device
+                .begin_command_buffer(self.commands, &begin_info)?;
+            self.change(&[frame_to_draw_into]);
+            self.change(&take_from_the_game);
+            self.device.cmd_clear_color_image(
+                self.commands,
+                self.frame,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &BLACK,
+                &[WHOLE_IMAGE],
+            );
+            for blit in blits {
+                self.device.cmd_blit_image(
+                    self.commands,
+                    blit.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    self.frame,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[blit_region(blit)],
+                    vk::Filter::LINEAR,
+                );
+            }
+            self.change(&give_back_to_the_game);
+            self.change(&[frame_to_read_from]);
+            self.device.cmd_copy_image_to_buffer(
+                self.commands,
+                self.frame,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                self.readback,
+                &[self.whole_frame_copy()],
+            );
+            self.device.end_command_buffer(self.commands)?;
+        }
+        Ok(())
+    }
+
+    unsafe fn change(&self, changes: &[vk::ImageMemoryBarrier]) {
+        if changes.is_empty() {
+            return;
+        }
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                self.commands,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                changes,
+            );
+        }
+    }
+
+    fn frame_change(
+        &self,
+        from: vk::ImageLayout,
+        to: vk::ImageLayout,
+    ) -> vk::ImageMemoryBarrier<'static> {
+        vk::ImageMemoryBarrier::default()
+            .old_layout(from)
+            .new_layout(to)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE)
+            .image(self.frame)
+            .subresource_range(WHOLE_IMAGE)
+    }
+
+    fn whole_frame_copy(&self) -> vk::BufferImageCopy {
+        vk::BufferImageCopy {
+            buffer_offset: 0,
+            buffer_row_length: 0,
+            buffer_image_height: 0,
+            image_subresource: ONE_LAYER,
+            image_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
+            image_extent: vk::Extent3D {
+                width: self.width,
+                height: self.height,
+                depth: 1,
+            },
+        }
+    }
+
+    fn read_frame(&self) -> Result<Vec<u8>, CompositorError> {
+        let size = self.readback_size();
+        let flags = vk::MemoryMapFlags::empty();
+        let rgb = unsafe {
+            let start = self
+                .device
+                .map_memory(self.readback_memory, 0, size, flags)?;
+            let rgba = std::slice::from_raw_parts(start.cast::<u8>(), size as usize);
+            let rgb = without_alpha(rgba);
+            self.device.unmap_memory(self.readback_memory);
+            rgb
+        };
+        Ok(rgb)
+    }
+
+    fn readback_size(&self) -> u64 {
+        self.width as u64 * self.height as u64 * 4
+    }
+
+    fn create_frame(&mut self) -> Result<(), CompositorError> {
+        let usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
+        let image_info = image_info(self.width, self.height, RGBA_SRGB, usage);
+        self.frame = unsafe { self.device.create_image(&image_info, None) }?;
+        let needs = unsafe { self.device.get_image_memory_requirements(self.frame) };
+        let wanted = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        self.frame_memory = self.allocate(needs, wanted)?;
+        unsafe {
+            self.device
+                .bind_image_memory(self.frame, self.frame_memory, 0)
+        }?;
+        Ok(())
+    }
+
+    fn create_readback(&mut self) -> Result<(), CompositorError> {
+        let buffer_info = vk::BufferCreateInfo::default()
+            .size(self.readback_size())
+            .usage(vk::BufferUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        self.readback = unsafe { self.device.create_buffer(&buffer_info, None) }?;
+        let needs = unsafe { self.device.get_buffer_memory_requirements(self.readback) };
+        let readable =
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let fast_to_read = readable | vk::MemoryPropertyFlags::HOST_CACHED;
+        self.readback_memory = match self.allocate(needs, fast_to_read) {
+            Ok(memory) => memory,
+            Err(_) => self.allocate(needs, readable)?,
+        };
+        unsafe {
+            self.device
+                .bind_buffer_memory(self.readback, self.readback_memory, 0)
+        }?;
+        Ok(())
+    }
+
+    fn allocate(
+        &self,
+        needs: vk::MemoryRequirements,
+        wanted: vk::MemoryPropertyFlags,
+    ) -> Result<vk::DeviceMemory, CompositorError> {
+        let memory = unsafe {
+            self.instance
+                .get_physical_device_memory_properties(self.physical_device)
+        };
+        for index in 0..memory.memory_type_count {
+            let is_allowed = needs.memory_type_bits & (1 << index) != 0;
+            let flags = memory.memory_types[index as usize].property_flags;
+            if is_allowed && flags.contains(wanted) {
+                let memory_info = vk::MemoryAllocateInfo::default()
+                    .allocation_size(needs.size)
+                    .memory_type_index(index);
+                return Ok(unsafe { self.device.allocate_memory(&memory_info, None) }?);
+            }
+        }
+        Err(CompositorError::NoGraphicsCard)
+    }
+
+    fn import(&self, imported: &mut Imported, source: SourceImages) -> Result<(), CompositorError> {
+        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST;
+        for file in source.files {
+            let mut shared_info = vk::ExternalMemoryImageCreateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+            let image_info = image_info(source.width, source.height, source.vulkan_format, usage)
+                .push_next(&mut shared_info);
+            let image = unsafe { self.device.create_image(&image_info, None) }?;
+            imported.images.push(image);
+            let mut import_info = vk::ImportMemoryFdInfoKHR::default()
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD)
+                .fd(file.as_raw_fd());
+            let mut only_for_this_image = vk::MemoryDedicatedAllocateInfo::default().image(image);
+            let memory_info = vk::MemoryAllocateInfo::default()
+                .push_next(&mut import_info)
+                .push_next(&mut only_for_this_image)
+                .allocation_size(source.memory_size)
+                .memory_type_index(source.memory_type);
+            let memory = unsafe { self.device.allocate_memory(&memory_info, None) }?;
+            let _now_owned_by_vulkan = file.into_raw_fd();
+            imported.memories.push(memory);
+            unsafe { self.device.bind_image_memory(image, memory, 0) }?;
+        }
+        Ok(())
+    }
+
+    fn destroy(&self, imported: &Imported) {
+        destroy_imported(&self.device, imported);
+    }
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        for swapchain in &self.swapchains {
+            destroy_imported(&self.device, swapchain);
+        }
+        unsafe {
+            let _ = self.device.device_wait_idle();
+            self.device.destroy_buffer(self.readback, None);
+            self.device.free_memory(self.readback_memory, None);
+            self.device.destroy_image(self.frame, None);
+            self.device.free_memory(self.frame_memory, None);
+            self.device.destroy_command_pool(self.command_pool, None);
+            self.device.destroy_device(None);
+            self.instance.destroy_instance(None);
+        }
+    }
+}
+
+fn destroy_imported(device: &ash::Device, imported: &Imported) {
+    unsafe {
+        for image in &imported.images {
+            device.destroy_image(*image, None);
+        }
+        for memory in &imported.memories {
+            device.free_memory(*memory, None);
+        }
+    }
+}
+
+fn graphics_queue_family(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+) -> Option<u32> {
+    let families = unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
+    let found = families
+        .iter()
+        .position(|family| family.queue_flags.contains(vk::QueueFlags::GRAPHICS));
+    found.map(|index| index as u32)
+}
+
+fn image_info(
+    width: u32,
+    height: u32,
+    vulkan_format: u32,
+    usage: vk::ImageUsageFlags,
+) -> vk::ImageCreateInfo<'static> {
+    let size = vk::Extent3D {
+        width,
+        height,
+        depth: 1,
+    };
+    vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(vk::Format::from_raw(vulkan_format as i32))
+        .extent(size)
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+}
+
+fn source_change(
+    image: vk::Image,
+    from_family: u32,
+    to_family: u32,
+) -> vk::ImageMemoryBarrier<'static> {
+    vk::ImageMemoryBarrier::default()
+        .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+        .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+        .src_queue_family_index(from_family)
+        .dst_queue_family_index(to_family)
+        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+        .image(image)
+        .subresource_range(WHOLE_IMAGE)
+}
+
+fn blit_region(blit: &Blit) -> vk::ImageBlit {
+    vk::ImageBlit {
+        src_subresource: ONE_LAYER,
+        src_offsets: corners(blit.from),
+        dst_subresource: ONE_LAYER,
+        dst_offsets: corners(blit.to),
+    }
+}
+
+fn corners(area: Area) -> [vk::Offset3D; 2] {
+    let top_left = vk::Offset3D {
+        x: area.x as i32,
+        y: area.y as i32,
+        z: 0,
+    };
+    let bottom_right = vk::Offset3D {
+        x: (area.x + area.width) as i32,
+        y: (area.y + area.height) as i32,
+        z: 1,
+    };
+    [top_left, bottom_right]
+}

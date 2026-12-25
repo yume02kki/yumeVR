@@ -1,9 +1,12 @@
+use crate::games::Games;
 use crate::status::Status;
 use crate::video_stream::{VideoStream, nanos_between};
 use std::time::Instant;
 use yume_common::{PcTime, Pose};
+use yume_compositor::Compositor;
+use yume_ipc::GameEvent;
 use yume_net::{Connection, NetError};
-use yume_protocol::{Message, PoseMessage, Received};
+use yume_protocol::{Message, PoseMessage, Received, VideoFrame};
 use yume_video::VideoError;
 
 #[derive(Debug)]
@@ -15,6 +18,7 @@ pub enum ServerError {
 pub struct Server {
     connection: Connection,
     video: VideoStream,
+    games: Games,
     hmd_was_connected: bool,
     newest_pose: Option<PoseMessage>,
     newest_pose_counter: Option<u32>,
@@ -26,11 +30,26 @@ impl Server {
         Ok(Server {
             connection,
             video: VideoStream::new()?,
+            games: Games::new(None),
             hmd_was_connected: false,
             newest_pose: None,
             newest_pose_counter: None,
             bad_packets: 0,
         })
+    }
+
+    pub fn show_games_with(&mut self, compositor: Compositor) {
+        self.games = Games::new(Some(compositor));
+    }
+
+    pub fn handle_game_events(&mut self, events: Vec<GameEvent>) {
+        for event in events {
+            self.games.handle(event);
+        }
+    }
+
+    pub fn is_showing_a_game(&self) -> bool {
+        self.games.is_showing_a_game()
     }
 
     pub fn step(&mut self, now: PcTime) -> Result<(), ServerError> {
@@ -91,10 +110,7 @@ impl Server {
             return Ok(());
         }
         let head = self.newest_head().unwrap_or(Pose::IDENTITY);
-        let frame = self
-            .video
-            .next_frame(head, now)
-            .map_err(ServerError::Video)?;
+        let frame = self.next_frame(head, now).map_err(ServerError::Video)?;
         let send_started = Instant::now();
         let message = Message::VideoFrame(frame);
         let sent = self.connection.send(&message, now.as_nanos());
@@ -102,6 +118,17 @@ impl Server {
         self.video
             .note_frame_sent(nanos_between(send_started, Instant::now()));
         Ok(())
+    }
+
+    fn next_frame(&mut self, head: Pose, now: PcTime) -> Result<VideoFrame, VideoError> {
+        let draw_started = Instant::now();
+        let Some(from_game) = self.games.picture() else {
+            return self.video.next_frame(head, now);
+        };
+        let draw_nanos = nanos_between(draw_started, Instant::now());
+        let head = from_game.head.unwrap_or(head);
+        self.video
+            .encode_frame(&from_game.picture, head, draw_nanos, now)
     }
 
     fn newest_head(&self) -> Option<Pose> {
@@ -117,7 +144,7 @@ mod tests {
     use super::*;
     use yume_common::ControllerState;
     use yume_net::{FakeLink, FakeNetwork, PacketLink};
-    use yume_protocol::{VideoFrame, split_into_packets};
+    use yume_protocol::split_into_packets;
     use yume_video::Decoder;
 
     const SECOND: u64 = 1_000_000_000;

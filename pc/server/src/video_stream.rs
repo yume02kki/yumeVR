@@ -2,7 +2,7 @@ use crate::test_picture::test_picture;
 use std::time::Instant;
 use yume_common::{PcTime, Pose};
 use yume_protocol::VideoFrame;
-use yume_video::{Encoder, EncoderSettings, VideoError};
+use yume_video::{Encoder, EncoderSettings, Picture, VideoError};
 
 pub const FRAMES_PER_SECOND: u64 = 90;
 
@@ -57,9 +57,20 @@ impl VideoStream {
     pub fn next_frame(&mut self, head: Pose, now: PcTime) -> Result<VideoFrame, VideoError> {
         let draw_started = Instant::now();
         let picture = test_picture(&head);
+        let draw_nanos = nanos_between(draw_started, Instant::now());
+        self.encode_frame(&picture, head, draw_nanos, now)
+    }
+
+    pub fn encode_frame(
+        &mut self,
+        picture: &Picture,
+        head: Pose,
+        draw_nanos: u64,
+        now: PcTime,
+    ) -> Result<VideoFrame, VideoError> {
         let encode_started = Instant::now();
-        let encoded = self.encoder.encode(&picture)?;
-        self.status.draw_nanos = nanos_between(draw_started, encode_started);
+        let encoded = self.encoder.encode(picture)?;
+        self.status.draw_nanos = draw_nanos;
         self.status.encode_nanos = nanos_between(encode_started, Instant::now());
         self.plan_the_frame_after(now);
         Ok(VideoFrame {
