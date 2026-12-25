@@ -13,6 +13,7 @@ use yume_pairing::{PcSide, Pin, StoredKey};
 use yume_protocol::{
     Controller, DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame,
 };
+use yume_trackers::Trackers;
 use yume_video::{CardEncoder, VideoError};
 
 #[derive(Debug)]
@@ -37,6 +38,7 @@ pub struct Server {
     pairing_required: bool,
     paired_hmds_changed: bool,
     session_started: Option<PcTime>,
+    trackers: Trackers,
     video: VideoStream,
     games: Games,
     sound: SoundStreams,
@@ -58,6 +60,7 @@ impl Server {
             pairing_required: false,
             paired_hmds_changed: false,
             session_started: None,
+            trackers: Trackers::none(),
             video: VideoStream::new().map_err(ServerError::Video)?,
             games: Games::new(None),
             sound: SoundStreams::new().map_err(ServerError::Audio)?,
@@ -114,6 +117,10 @@ impl Server {
         }
     }
 
+    pub fn use_trackers(&mut self, trackers: Trackers) {
+        self.trackers = trackers;
+    }
+
     pub fn use_sound_devices(&mut self, sound_devices: SoundDevices) {
         self.sound_devices = Some(sound_devices);
     }
@@ -158,6 +165,7 @@ impl Server {
                 pose: pose.right_controller,
                 input: pose.right_input,
             },
+            trackers: self.trackers.poses(pose.head),
         }
     }
 
@@ -411,7 +419,7 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yume_common::ControllerState;
+    use yume_common::{ControllerState, TrackerRole};
     use yume_net::{FakeLink, FakeNetwork, PacketLink};
     use yume_pairing::HmdSide;
     use yume_protocol::{SessionAnswer, split_into_packets};
@@ -942,5 +950,29 @@ mod tests {
         server.step(at(later)).unwrap();
 
         assert_eq!(head_x(&server, at(later)), Some(3.0));
+    }
+
+    #[test]
+    fn games_are_told_where_pretend_trackers_are_once_the_head_is_known() {
+        let (mut server, mut hmd) = server_and_hmd();
+        server.use_trackers(Trackers::pretend());
+        assert_eq!(server.tracking(at(0)).trackers.count(), 0);
+
+        hmd.send(&pose_with_head_at_x(1.0), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        let trackers = server.tracking(at(0)).trackers;
+        assert_eq!(trackers.count(), 3);
+        assert_eq!(trackers.of(TrackerRole::Waist).unwrap().position.x, 1.0);
+    }
+
+    #[test]
+    fn without_trackers_games_are_told_of_none() {
+        let (mut server, mut hmd) = server_and_hmd();
+
+        hmd.send(&pose_with_head_at_x(1.0), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        assert_eq!(server.tracking(at(0)).trackers.count(), 0);
     }
 }

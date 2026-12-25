@@ -6,8 +6,10 @@ mod controller;
 mod eye;
 mod pose;
 mod time;
+mod trackers;
 
 pub use controller::ControllerState;
 pub use eye::Eye;
 pub use pose::{Pose, Position, Rotation};
 pub use time::{HmdTime, PcTime};
+pub use trackers::{TRACKER_COUNT, TrackerPoses, TrackerRole};

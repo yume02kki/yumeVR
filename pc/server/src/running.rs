@@ -5,12 +5,13 @@ use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use crate::video_stream::{CARD_SETTINGS, HMD_PICTURE_HEIGHT, HMD_PICTURE_WIDTH};
 use std::fs;
 use std::time::Instant;
-use yume_common::PcTime;
+use yume_common::{PcTime, TrackerPoses};
 use yume_compositor::Compositor;
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, UdpLink};
 use yume_pairing::{Pin, config_file, read_keys, write_keys};
 use yume_protocol::DeviceStatus;
+use yume_trackers::Trackers;
 use yume_video::{CardEncoder, CardPicture, VideoError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub struct Setup {
     pub port: u16,
     pub software: bool,
     pub only_paired_hmds: bool,
+    pub pretend_trackers: bool,
 }
 
 const PAIRED_HMDS_FILE: &str = "paired_hmds";
@@ -30,6 +32,7 @@ pub struct Report {
     pub pairing: PairingStatus,
     pub left_hand_tracked: bool,
     pub right_hand_tracked: bool,
+    pub trackers: TrackerPoses,
     pub games: usize,
     pub showing_a_game: bool,
     pub sound_works: bool,
@@ -55,6 +58,10 @@ impl RunningServer {
         let only_paired_hmds =
             setup.only_paired_hmds || config_file(ONLY_PAIRED_HMDS_FILE).exists();
         server.require_pairing(only_paired_hmds);
+        if setup.pretend_trackers {
+            println!("pretend trackers hang under the head: waist, left foot, right foot");
+            server.use_trackers(Trackers::pretend());
+        }
         let encodes_on_the_card = show_games(&mut server, setup.software);
         let sound_works = use_sound_devices(&mut server);
         let socket_path = default_socket_path();
@@ -138,6 +145,7 @@ impl RunningServer {
             pairing: self.server.pairing_status(),
             left_hand_tracked: tracking.left.pose.is_some(),
             right_hand_tracked: tracking.right.pose.is_some(),
+            trackers: tracking.trackers,
             games: self.ipc.client_count(),
             showing_a_game: self.server.is_showing_a_game(),
             sound_works: self.sound_works,

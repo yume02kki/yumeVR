@@ -5,6 +5,7 @@ use crate::look;
 use crate::server_thread::Command;
 use eframe::egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use std::net::UdpSocket;
+use yume_common::TrackerRole;
 use yume_net::DEFAULT_UDP_PORT;
 use yume_server::Report;
 
@@ -211,7 +212,7 @@ fn devices(ui: &Ui, report: &Report) -> Wish {
             devices.right_battery,
         ];
     }
-    let all = [
+    let mut all = vec![
         (Icon::Headset, "Headset", head_tracked, batteries[0]),
         (
             Icon::Controller,
@@ -226,6 +227,16 @@ fn devices(ui: &Ui, report: &Report) -> Wish {
             batteries[2],
         ),
     ];
+    let tracker_names = [
+        (TrackerRole::Waist, "Waist"),
+        (TrackerRole::LeftFoot, "L foot"),
+        (TrackerRole::RightFoot, "R foot"),
+    ];
+    for (role, name) in tracker_names {
+        if report.trackers.of(role).is_some() {
+            all.push((Icon::Tracker, name, true, None));
+        }
+    }
     let top = LINE_Y + 16.0;
     let mut middle_x = look::SIDE + 24.0;
     for (which, name, tracked, battery) in all {

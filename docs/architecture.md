@@ -29,6 +29,7 @@ flowchart LR
 | `yume-ipc` | Links the runtime inside a game to the server | common |
 | `yume-runtime` | The OpenXR library games load | common, ipc |
 | `yume-compositor` | Merges the game's images into one frame | common |
+| `yume-trackers` | Knows where the body trackers are | common |
 | `yume-video` | Encoding and decoding | common |
 | `yume-audio` | Turns sound into Opus and back | none |
 
@@ -37,7 +38,7 @@ Four programs connect the modules:
 | Program | What it is | May use |
 |---|---|---|
 | `yume-server` | The PC side, including game sound and the virtual mic | every module except runtime |
-| `yume-app` | The yumeVR window. It runs the server inside itself and shows its status | server, net |
+| `yume-app` | The yumeVR window. It runs the server inside itself and shows its status | server, net, common |
 | `yume-mock` | A pretend HMD for testing | common, protocol, net, video, audio, pairing |
 | `yume-quest` | The real HMD app | common, protocol, net, pairing |
 
@@ -45,7 +46,7 @@ Folders in the repo:
 
 ```
 shared/    common, protocol, net, video, audio, pairing
-pc/        ipc, runtime, server, compositor, app
+pc/        ipc, runtime, server, compositor, trackers, app
 hmd/       quest, mock
 docs/
 ```

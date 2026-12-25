@@ -3468,6 +3468,7 @@ name = "yume-app"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "yume-common",
  "yume-net",
  "yume-server",
 ]
@@ -3560,7 +3561,15 @@ dependencies = [
  "yume-net",
  "yume-pairing",
  "yume-protocol",
+ "yume-trackers",
  "yume-video",
+]
+
+[[package]]
+name = "yume-trackers"
+version = "0.1.0"
+dependencies = [
+ "yume-common",
 ]
 
 [[package]]

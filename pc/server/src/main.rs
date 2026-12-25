@@ -8,16 +8,18 @@ const STEP_PAUSE: Duration = Duration::from_millis(1);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const SOFTWARE: &str = "software";
 const ONLY_PAIRED: &str = "only-paired";
+const PRETEND_TRACKERS: &str = "pretend-trackers";
 
 fn main() {
     let Some(port) = port_from_arguments() else {
-        println!("usage: yume-server [port] [software] [only-paired]");
+        println!("usage: yume-server [port] [software] [only-paired] [pretend-trackers]");
         return;
     };
     let setup = Setup {
         port,
         software: was_asked_for(SOFTWARE),
         only_paired_hmds: was_asked_for(ONLY_PAIRED),
+        pretend_trackers: was_asked_for(PRETEND_TRACKERS),
     };
     let mut running = match RunningServer::start(setup) {
         Ok(running) => running,
@@ -82,7 +84,7 @@ fn was_asked_for(word: &str) -> bool {
 fn port_from_arguments() -> Option<u16> {
     let mut others = std::env::args()
         .skip(1)
-        .filter(|argument| argument != SOFTWARE && argument != ONLY_PAIRED);
+        .filter(|argument| ![SOFTWARE, ONLY_PAIRED, PRETEND_TRACKERS].contains(&argument.as_str()));
     match others.next() {
         Some(argument) => argument.parse().ok(),
         None => Some(DEFAULT_UDP_PORT),

@@ -12,6 +12,7 @@ use crate::runtime::{
 };
 use crate::swapchains::{FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
+use crate::trackers::TRACKER_EXTENSION;
 use crate::unsupported::{Stub, stub_for};
 use crate::vulkan_setup;
 use ash::vk;
@@ -168,6 +169,7 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrCreateVulkanInstanceKHR" => create_vulkan_instance as *const (),
         "xrCreateVulkanDeviceKHR" => create_vulkan_device as *const (),
         "xrGetVulkanGraphicsDevice2KHR" => get_vulkan_graphics_device_2 as *const (),
+        "xrEnumerateViveTrackerPathsHTCX" => enumerate_vive_tracker_paths as *const (),
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
         "xrGetSystemProperties" => get_system_properties as *const (),
@@ -260,7 +262,7 @@ unsafe extern "system" fn enumerate_instance_extension_properties(
     count_output: *mut u32,
     properties: *mut xr::ExtensionProperties,
 ) -> xr::Result {
-    let properties = match unsafe { output_slice(2, capacity, count_output, properties) } {
+    let properties = match unsafe { output_slice(3, capacity, count_output, properties) } {
         Ok(Some(properties)) => properties,
         Ok(None) => return xr::Result::SUCCESS,
         Err(error) => return error,
@@ -269,6 +271,8 @@ unsafe extern "system" fn enumerate_instance_extension_properties(
     properties[0].extension_version = xr::KHR_vulkan_enable_SPEC_VERSION;
     copy_into(&mut properties[1].extension_name, VULKAN_EXTENSION_2);
     properties[1].extension_version = xr::KHR_vulkan_enable2_SPEC_VERSION;
+    copy_into(&mut properties[2].extension_name, TRACKER_EXTENSION);
+    properties[2].extension_version = xr::HTCX_vive_tracker_interaction_SPEC_VERSION;
     xr::Result::SUCCESS
 }
 
@@ -1115,6 +1119,28 @@ unsafe extern "system" fn stop_haptic_feedback(
     result_of(runtime().stop_vibrating(session.into_raw(), action, hand))
 }
 
+unsafe extern "system" fn enumerate_vive_tracker_paths(
+    instance: xr::Instance,
+    capacity: u32,
+    count_output: *mut u32,
+    paths: *mut xr::ViveTrackerPathsHTCX,
+) -> xr::Result {
+    let trackers = match runtime().tracker_paths(instance.into_raw()) {
+        Ok(trackers) => trackers,
+        Err(error) => return error,
+    };
+    let paths = match unsafe { output_slice(trackers.len(), capacity, count_output, paths) } {
+        Ok(Some(paths)) => paths,
+        Ok(None) => return xr::Result::SUCCESS,
+        Err(error) => return error,
+    };
+    for (place, (lasting, by_role)) in trackers.into_iter().enumerate() {
+        paths[place].persistent_path = xr::Path::from_raw(lasting);
+        paths[place].role_path = xr::Path::from_raw(by_role);
+    }
+    xr::Result::SUCCESS
+}
+
 unsafe fn poll_profile_change(
     instance: xr::Instance,
     event_data: *mut xr::EventDataBuffer,
@@ -1637,11 +1663,11 @@ mod tests {
             unsafe { enumerate_instance_extension_properties(null(), 0, &mut count, null_mut()) };
 
         assert_eq!(result, xr::Result::SUCCESS);
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
     }
 
     #[test]
-    fn both_vulkan_extensions_are_offered() {
+    fn both_vulkan_extensions_and_the_tracker_extension_are_offered() {
         let mut count = 0;
         let empty = xr::ExtensionProperties {
             ty: xr::StructureType::EXTENSION_PROPERTIES,
@@ -1649,11 +1675,13 @@ mod tests {
             extension_name: [0; xr::MAX_EXTENSION_NAME_SIZE],
             extension_version: 0,
         };
-        let mut properties = [empty, empty];
+        let mut properties = [empty, empty, empty];
 
         let result = unsafe {
-            enumerate_instance_extension_properties(null(), 2, &mut count, properties.as_mut_ptr())
+            enumerate_instance_extension_properties(null(), 3, &mut count, properties.as_mut_ptr())
         };
+        let third = unsafe { CStr::from_ptr(properties[2].extension_name.as_ptr()) };
+        assert_eq!(third.to_str().unwrap(), "XR_HTCX_vive_tracker_interaction");
 
         let first = unsafe { CStr::from_ptr(properties[0].extension_name.as_ptr()) };
         let second = unsafe { CStr::from_ptr(properties[1].extension_name.as_ptr()) };

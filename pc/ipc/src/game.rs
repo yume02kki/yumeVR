@@ -1,5 +1,5 @@
 use std::os::fd::OwnedFd;
-use yume_common::{ControllerState, Pose};
+use yume_common::{ControllerState, Pose, TrackerPoses};
 
 pub const MOST_IMAGES_IN_A_SWAPCHAIN: usize = 8;
 pub const MOST_VIEWS_IN_A_FRAME: usize = 2;
@@ -21,6 +21,7 @@ pub struct Tracking {
     pub head: Option<Pose>,
     pub left: Hand,
     pub right: Hand,
+    pub trackers: TrackerPoses,
 }
 
 impl Hand {
@@ -38,6 +39,7 @@ impl Tracking {
             head,
             left: Hand::MISSING,
             right: Hand::MISSING,
+            trackers: TrackerPoses::NONE,
         }
     }
 

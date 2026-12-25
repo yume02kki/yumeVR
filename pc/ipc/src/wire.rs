@@ -2,10 +2,13 @@ use crate::game::{
     Buzz, FrameView, GameFrame, Hand, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME, Side,
     SwapchainInfo, Tracking,
 };
-use yume_common::{ControllerState, Pose, Position, Rotation};
+use yume_common::{
+    ControllerState, Pose, Position, Rotation, TRACKER_COUNT, TrackerPoses, TrackerRole,
+};
 
 pub(crate) const REQUEST_SIZE: usize = 128;
-pub(crate) const TRACKING_ANSWER_SIZE: usize = 3 * TRACKED_POSE_SIZE + 2 * INPUT_SIZE;
+pub(crate) const TRACKING_ANSWER_SIZE: usize =
+    (3 + TRACKER_COUNT) * TRACKED_POSE_SIZE + 2 * INPUT_SIZE;
 
 const POSE_SIZE: usize = 28;
 const TRACKED_POSE_SIZE: usize = 1 + POSE_SIZE;
@@ -303,6 +306,9 @@ pub(crate) fn tracking_answer(tracking: &Tracking) -> [u8; TRACKING_ANSWER_SIZE]
     writer.put_tracked_pose(tracking.right.pose);
     writer.put_input(&tracking.left.input);
     writer.put_input(&tracking.right.input);
+    for role in TrackerRole::ALL {
+        writer.put_tracked_pose(tracking.trackers.of(role));
+    }
     let mut bytes = [0; TRACKING_ANSWER_SIZE];
     bytes.copy_from_slice(&writer.bytes);
     bytes
@@ -315,7 +321,12 @@ pub(crate) fn read_tracking_answer(bytes: &[u8; TRACKING_ANSWER_SIZE]) -> Option
     let right_pose = reader.tracked_pose()?;
     let left_input = reader.input();
     let right_input = reader.input();
+    let mut trackers = TrackerPoses::NONE;
+    for role in TrackerRole::ALL {
+        trackers.set(role, reader.tracked_pose()?);
+    }
     Some(Tracking {
+        trackers,
         head,
         left: Hand {
             pose: left_pose,
@@ -383,6 +394,12 @@ mod tests {
         stick_y: 1.0,
     };
 
+    fn waist_only() -> TrackerPoses {
+        let mut trackers = TrackerPoses::NONE;
+        trackers.set(TrackerRole::Waist, Some(SAMPLE));
+        trackers
+    }
+
     #[test]
     fn tracking_with_everything_round_trips() {
         let tracking = Tracking {
@@ -395,6 +412,7 @@ mod tests {
                 pose: None,
                 input: ControllerState::RELEASED,
             },
+            trackers: waist_only(),
         };
 
         let bytes = tracking_answer(&tracking);

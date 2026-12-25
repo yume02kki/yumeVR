@@ -14,5 +14,6 @@ mod runtime;
 mod spaces;
 mod swapchains;
 mod text;
+mod trackers;
 mod unsupported;
 mod vulkan_setup;

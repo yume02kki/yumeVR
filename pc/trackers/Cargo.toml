@@ -1,0 +1,7 @@
+[package]
+name = "yume-trackers"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+yume-common = { path = "../../shared/common" }

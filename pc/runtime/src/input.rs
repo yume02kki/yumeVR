@@ -186,6 +186,7 @@ mod tests {
                 pose: Some(Pose::IDENTITY),
                 input: right,
             },
+            trackers: yume_common::TrackerPoses::NONE,
         }
     }
 

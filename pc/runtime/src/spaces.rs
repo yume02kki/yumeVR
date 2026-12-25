@@ -1,13 +1,21 @@
-use crate::pose_math::{combine, inverse};
+use crate::pose_math::{combine, from_common, inverse};
 use openxr_sys as xr;
+use yume_common::{TrackerPoses, TrackerRole};
 use yume_ipc::Side;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Device {
+    Hand(Side),
+    Tracker(TrackerRole),
+    TrackerWeDoNotHave,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Origin {
     Local,
     Head,
-    Hand(Side),
-    Action { action: u64, side: Option<Side> },
+    Device(Device),
+    Action { action: u64, device: Option<Device> },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +30,7 @@ pub struct Poses {
     pub head: Option<xr::Posef>,
     pub left_hand: Option<xr::Posef>,
     pub right_hand: Option<xr::Posef>,
+    pub trackers: TrackerPoses,
 }
 
 impl Space {
@@ -29,10 +38,18 @@ impl Space {
         match self.origin {
             Origin::Local => Some(self.offset),
             Origin::Head => Some(combine(poses.head?, self.offset)),
-            Origin::Hand(Side::Left) => Some(combine(poses.left_hand?, self.offset)),
-            Origin::Hand(Side::Right) => Some(combine(poses.right_hand?, self.offset)),
+            Origin::Device(device) => Some(combine(device_pose(device, poses)?, self.offset)),
             Origin::Action { .. } => None,
         }
+    }
+}
+
+fn device_pose(device: Device, poses: &Poses) -> Option<xr::Posef> {
+    match device {
+        Device::Hand(Side::Left) => poses.left_hand,
+        Device::Hand(Side::Right) => poses.right_hand,
+        Device::Tracker(role) => poses.trackers.of(role).map(from_common),
+        Device::TrackerWeDoNotHave => None,
     }
 }
 
@@ -60,6 +77,7 @@ mod tests {
             head,
             left_hand: None,
             right_hand: None,
+            trackers: TrackerPoses::NONE,
         }
     }
 
@@ -130,9 +148,16 @@ mod tests {
             head: Some(at(0.0, 1.6, 0.0)),
             left_hand: Some(at(-0.2, 1.3, -0.4)),
             right_hand: None,
+            trackers: TrackerPoses::NONE,
         };
-        let left = space(Origin::Hand(Side::Left), xr::Posef::IDENTITY);
-        let right = space(Origin::Hand(Side::Right), xr::Posef::IDENTITY);
+        let left = space(
+            Origin::Device(Device::Hand(Side::Left)),
+            xr::Posef::IDENTITY,
+        );
+        let right = space(
+            Origin::Device(Device::Hand(Side::Right)),
+            xr::Posef::IDENTITY,
+        );
 
         assert_close(
             locate(&left, &local(), &poses).unwrap(),
@@ -145,12 +170,39 @@ mod tests {
     fn an_action_space_that_is_not_bound_to_a_hand_cannot_be_located() {
         let unbound = Origin::Action {
             action: 5,
-            side: None,
+            device: None,
         };
         let hand = space(unbound, xr::Posef::IDENTITY);
         let poses = only(Some(at(0.0, 1.6, 0.0)));
 
         assert!(locate(&hand, &local(), &poses).is_none());
         assert!(locate(&local(), &hand, &poses).is_none());
+    }
+
+    #[test]
+    fn a_tracker_space_is_where_its_tracker_is() {
+        let mut poses = only(None);
+        let mut waist = yume_common::Pose::IDENTITY;
+        waist.position.y = 0.95;
+        poses.trackers.set(TrackerRole::Waist, Some(waist));
+        let waist_space = space(
+            Origin::Device(Device::Tracker(TrackerRole::Waist)),
+            xr::Posef::IDENTITY,
+        );
+        let foot_space = space(
+            Origin::Device(Device::Tracker(TrackerRole::LeftFoot)),
+            xr::Posef::IDENTITY,
+        );
+        let missing_space = space(
+            Origin::Device(Device::TrackerWeDoNotHave),
+            xr::Posef::IDENTITY,
+        );
+
+        assert_close(
+            locate(&waist_space, &local(), &poses).unwrap(),
+            at(0.0, 0.95, 0.0),
+        );
+        assert_eq!(locate(&foot_space, &local(), &poses), None);
+        assert_eq!(locate(&missing_space, &local(), &poses), None);
     }
 }

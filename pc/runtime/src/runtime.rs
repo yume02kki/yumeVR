@@ -1,21 +1,27 @@
 use crate::actions::Actions;
 use crate::bindings::{
     Binding, Source, Suggestion, choose_profile, parse_binding, readable_name, side_of,
+    tracker_poses_in,
 };
 use crate::frames::{Begun, FrameTiming, Frames};
 use crate::input::{Inputs, Value};
 use crate::log::log;
 use crate::paths::Paths;
 use crate::pose_math::from_common;
-use crate::spaces::{Origin, Poses, Space, locate};
+use crate::spaces::{Device, Origin, Poses, Space, locate};
 use crate::swapchains::{LayerView, Swapchain, SwapchainRequest, check_request};
+use crate::trackers::{
+    TRACKER_EXTENSION, TRACKER_PROFILE, TrackerBinding, TrackerPath, persistent_path, role_path,
+    role_posed_by, tracker_at,
+};
 use openxr_sys as xr;
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
+use yume_common::TrackerRole;
 use yume_ipc::{
     Buzz, DEFAULT_ANSWER_WAIT, FrameView, GameFrame, IpcClient, IpcError, MOST_VIEWS_IN_A_FRAME,
-    Side, SwapchainInfo, Tracking,
+    SwapchainInfo, Tracking,
 };
 
 pub const RUNTIME_NAME: &str = "yumeVR";
@@ -65,6 +71,8 @@ struct Session {
     swapchains: Vec<Swapchain>,
     action_sets_attached: bool,
     bindings: Vec<Binding>,
+    tracker_poses: Vec<TrackerBinding>,
+    trackers_seen: usize,
     profile: Option<String>,
     profile_change_unread: bool,
     inputs: Inputs,
@@ -108,10 +116,10 @@ impl Instance {
             return Err(xr::Result::ERROR_HANDLE_INVALID);
         };
         let mut found = *found;
-        if let Origin::Action { action, side } = found.origin
-            && let Some(hand) = hand_posing_for(&session.bindings, action, side)
+        if let Origin::Action { action, device } = found.origin
+            && let Some(device) = device_posing_for(session, action, device)
         {
-            found.origin = Origin::Hand(hand);
+            found.origin = Origin::Device(device);
         }
         Ok(found)
     }
@@ -121,17 +129,49 @@ impl Instance {
             head: self.tracking.head.map(from_common),
             left_hand: self.tracking.left.pose.map(from_common),
             right_hand: self.tracking.right.pose.map(from_common),
+            trackers: self.tracking.trackers,
         }
     }
 
-    fn side_from_path(&self, path: u64) -> Result<Option<Side>, xr::Result> {
+    fn device_from_path(&self, path: u64) -> Result<Option<Device>, xr::Result> {
         if path == 0 {
             return Ok(None);
         }
-        match side_of(self.paths.text_of(path)?) {
-            Some(side) => Ok(Some(side)),
+        let text = self.paths.text_of(path)?;
+        if let Some(side) = side_of(text) {
+            return Ok(Some(Device::Hand(side)));
+        }
+        match tracker_at(text) {
+            Some(TrackerPath::Tracker(role)) => Ok(Some(Device::Tracker(role))),
+            Some(TrackerPath::RoleWithoutATracker) => Ok(Some(Device::TrackerWeDoNotHave)),
             None => Err(xr::Result::ERROR_PATH_UNSUPPORTED),
         }
+    }
+
+    fn tracker_profile(&self, role: TrackerRole) -> Option<String> {
+        let session = self.session.as_ref()?;
+        let is_bound = session
+            .tracker_poses
+            .iter()
+            .any(|binding| binding.role == role);
+        match is_bound && self.tracking.trackers.of(role).is_some() {
+            true => Some(String::from(TRACKER_PROFILE)),
+            false => None,
+        }
+    }
+
+    fn tracker_is_posing(&self, action: u64, device: Device) -> bool {
+        let Device::Tracker(role) = device else {
+            return false;
+        };
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let is_bound = session
+            .tracker_poses
+            .iter()
+            .any(|binding| binding.action == action && binding.role == role);
+        is_bound && self.tracking.trackers.of(role).is_some()
     }
 
     fn swapchain(&mut self, swapchain: u64) -> Result<&mut Swapchain, xr::Result> {
@@ -247,7 +287,8 @@ impl Runtime {
             return Err(xr::Result::ERROR_API_VERSION_UNSUPPORTED);
         }
         for extension in extensions {
-            if extension != VULKAN_EXTENSION && extension != VULKAN_EXTENSION_2 {
+            let built = [VULKAN_EXTENSION, VULKAN_EXTENSION_2, TRACKER_EXTENSION];
+            if !built.contains(&extension.as_str()) {
                 log(&format!(
                     "the game asked for {extension}, which is not built"
                 ));
@@ -363,6 +404,8 @@ impl Runtime {
             swapchains: Vec::new(),
             action_sets_attached: false,
             bindings: Vec::new(),
+            tracker_poses: Vec::new(),
+            trackers_seen: 0,
             profile: None,
             profile_change_unread: false,
             inputs: Inputs::default(),
@@ -599,14 +642,14 @@ impl Runtime {
         let handle = self.new_handle();
         let instance = self.only_instance()?;
         instance.session(session)?;
-        let side = instance.side_from_path(hand_path)?;
+        let device = instance.device_from_path(hand_path)?;
         if instance.actions.kind_of(action)? != xr::ActionType::POSE_INPUT {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
         check_rotation(offset)?;
         instance.session(session)?.spaces.push(Space {
             handle,
-            origin: Origin::Action { action, side },
+            origin: Origin::Action { action, device },
             offset,
         });
         Ok(handle)
@@ -707,6 +750,7 @@ impl Runtime {
         let instance = self.checked_instance(instance)?;
         let profile = String::from(instance.paths.text_of(profile)?);
         let mut bindings = Vec::new();
+        let mut tracker_poses = Vec::new();
         for (action, path) in suggested {
             instance.actions.kind_of(*action)?;
             let path = instance.paths.text_of(*path)?;
@@ -718,11 +762,22 @@ impl Runtime {
                     source,
                 });
             }
+            if let Some(role) = role_posed_by(path) {
+                tracker_poses.push(TrackerBinding {
+                    action: *action,
+                    role,
+                    path: String::from(path),
+                });
+            }
         }
         instance
             .suggestions
             .retain(|suggestion| suggestion.profile != profile);
-        instance.suggestions.push(Suggestion { profile, bindings });
+        instance.suggestions.push(Suggestion {
+            profile,
+            bindings,
+            tracker_poses,
+        });
         Ok(())
     }
 
@@ -740,8 +795,13 @@ impl Runtime {
             }
         }
         let chosen = choose_profile(&instance.suggestions).cloned();
+        let tracker_poses = tracker_poses_in(&instance.suggestions);
         let session = instance.session(session)?;
         session.action_sets_attached = true;
+        if !tracker_poses.is_empty() {
+            log("body trackers act as vive trackers");
+        }
+        session.tracker_poses = tracker_poses;
         if let Some(chosen) = chosen {
             log(&format!("controllers act as {}", chosen.profile));
             session.bindings = chosen.bindings;
@@ -767,13 +827,29 @@ impl Runtime {
         if !instance.session(session)?.action_sets_attached {
             return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
         }
-        if instance.side_from_path(hand_path)?.is_none() {
-            return Ok(0);
-        }
-        match instance.session(session)?.profile.clone() {
+        let profile = match instance.device_from_path(hand_path)? {
+            Some(Device::Hand(_)) => instance.session(session)?.profile.clone(),
+            Some(Device::Tracker(role)) => instance.tracker_profile(role),
+            Some(Device::TrackerWeDoNotHave) | None => None,
+        };
+        match profile {
             Some(profile) => instance.paths.number_for(&profile),
             None => Ok(0),
         }
+    }
+
+    pub fn tracker_paths(&mut self, instance: u64) -> Result<Vec<(u64, u64)>, xr::Result> {
+        let instance = self.checked_instance(instance)?;
+        let mut paths = Vec::new();
+        for role in TrackerRole::ALL {
+            if instance.tracking.trackers.of(role).is_none() {
+                continue;
+            }
+            let lasting = instance.paths.number_for(&persistent_path(role))?;
+            let by_role = instance.paths.number_for(&role_path(role))?;
+            paths.push((lasting, by_role));
+        }
+        Ok(paths)
     }
 
     pub fn sync_actions(&mut self, session: u64, now_nanos: i64) -> Result<Synced, xr::Result> {
@@ -786,6 +862,10 @@ impl Runtime {
         };
         if !session.action_sets_attached {
             return Err(xr::Result::ERROR_ACTIONSET_NOT_ATTACHED);
+        }
+        if tracking.trackers.count() != session.trackers_seen {
+            session.trackers_seen = tracking.trackers.count();
+            session.profile_change_unread = true;
         }
         if session.state != xr::SessionState::FOCUSED {
             session.inputs.release_everything();
@@ -811,7 +891,16 @@ impl Runtime {
         if instance.actions.kind_of(action)? != wanted {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
-        let side = instance.side_from_path(hand_path)?;
+        let side = match instance.device_from_path(hand_path)? {
+            None => None,
+            Some(Device::Hand(side)) => Some(side),
+            Some(tracker) => {
+                return Ok(Value {
+                    active: instance.tracker_is_posing(action, tracker),
+                    ..Value::default()
+                });
+            }
+        };
         Ok(instance.session(session)?.inputs.value(action, side))
     }
 
@@ -830,7 +919,11 @@ impl Runtime {
         if instance.actions.kind_of(action)? != xr::ActionType::VIBRATION_OUTPUT {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
-        let wanted_side = instance.side_from_path(hand_path)?;
+        let wanted_side = match instance.device_from_path(hand_path)? {
+            None => None,
+            Some(Device::Hand(side)) => Some(side),
+            Some(_) => return Ok(()),
+        };
         let mut sides = Vec::new();
         for binding in &instance.session(session)?.bindings {
             let is_this_buzz = binding.action == action && binding.source == Source::Vibration;
@@ -866,7 +959,7 @@ impl Runtime {
         if instance.actions.kind_of(action)? != xr::ActionType::VIBRATION_OUTPUT {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
-        instance.side_from_path(hand_path)?;
+        instance.device_from_path(hand_path)?;
         Ok(())
     }
 
@@ -878,6 +971,11 @@ impl Runtime {
         instance.actions.kind_of(action)?;
         let mut texts = Vec::new();
         for binding in &instance.session(session)?.bindings {
+            if binding.action == action {
+                texts.push(binding.path.clone());
+            }
+        }
+        for binding in &instance.session(session)?.tracker_poses {
             if binding.action == action {
                 texts.push(binding.path.clone());
             }
@@ -914,12 +1012,20 @@ impl Runtime {
     }
 }
 
-fn hand_posing_for(bindings: &[Binding], action: u64, side: Option<Side>) -> Option<Side> {
-    for binding in bindings {
+fn device_posing_for(session: &Session, action: u64, wanted: Option<Device>) -> Option<Device> {
+    for binding in &session.bindings {
+        let device = Device::Hand(binding.side);
         let is_this_pose = binding.action == action && binding.source == Source::Pose;
-        let is_wanted = side.is_none() || side == Some(binding.side);
+        let is_wanted = wanted.is_none() || wanted == Some(device);
         if is_this_pose && is_wanted {
-            return Some(binding.side);
+            return Some(device);
+        }
+    }
+    for binding in &session.tracker_poses {
+        let device = Device::Tracker(binding.role);
+        let is_wanted = wanted.is_none() || wanted == Some(device);
+        if binding.action == action && is_wanted {
+            return Some(device);
         }
     }
     None
@@ -2206,5 +2312,176 @@ mod tests {
         assert_eq!(buzz_millis(1), 1);
         assert_eq!(buzz_millis(300_000_000), 300);
         assert_eq!(buzz_millis(i64::MAX), u16::MAX);
+    }
+
+    const WAIST: &str = "/user/vive_tracker_htcx/role/waist";
+    const LEFT_FOOT: &str = "/user/vive_tracker_htcx/role/left_foot";
+    const CHEST: &str = "/user/vive_tracker_htcx/role/chest";
+
+    fn waist_pose() -> Pose {
+        let mut waist = Pose::IDENTITY;
+        waist.position.y = 0.95;
+        waist
+    }
+
+    fn with_a_waist_tracker(test: fn(&mut Runtime)) {
+        let socket_path = unused_socket_path();
+        let mut server = IpcServer::listen(&socket_path).unwrap();
+        let running = std::thread::spawn(move || {
+            test(&mut Runtime::new(socket_path));
+        });
+        let mut tracking = Tracking::head_only(Some(Pose::IDENTITY));
+        tracking
+            .trackers
+            .set(TrackerRole::Waist, Some(waist_pose()));
+        while !running.is_finished() {
+            server.answer_requests(&tracking);
+            sleep(Duration::from_millis(1));
+        }
+        running.join().unwrap();
+    }
+
+    struct BodyGame {
+        instance: u64,
+        session: u64,
+        body_pose: u64,
+    }
+
+    fn game_with_tracker_bindings(runtime: &mut Runtime) -> BodyGame {
+        let (instance, session) = begin_session(runtime);
+        let set = runtime.create_action_set(instance, "body").unwrap();
+        let body_pose = runtime.create_action(set, "body_pose", POSE).unwrap();
+        let mut path = |text: &str| runtime.string_to_path(instance, text).unwrap();
+        let suggested = [
+            (body_pose, path(&format!("{WAIST}/input/grip/pose"))),
+            (body_pose, path(&format!("{LEFT_FOOT}/input/grip/pose"))),
+            (body_pose, path(&format!("{CHEST}/input/grip/pose"))),
+        ];
+        let profile = path(TRACKER_PROFILE);
+        runtime
+            .suggest_bindings(instance, profile, &suggested)
+            .unwrap();
+        runtime.attach_action_sets(session, &[set]).unwrap();
+        runtime.update_head(session).unwrap();
+        BodyGame {
+            instance,
+            session,
+            body_pose,
+        }
+    }
+
+    #[test]
+    fn a_game_may_ask_for_the_tracker_extension() {
+        let mut runtime = runtime_without_a_server();
+        let mut extensions = vulkan();
+        extensions.push(String::from(TRACKER_EXTENSION));
+
+        assert!(runtime.create_instance(API_VERSION, &extensions).is_ok());
+    }
+
+    #[test]
+    fn a_tracker_space_is_where_the_tracker_is() {
+        with_a_waist_tracker(|runtime| {
+            let game = game_with_tracker_bindings(runtime);
+            let session = game.session;
+            let waist_path = runtime.string_to_path(game.instance, WAIST).unwrap();
+            let foot_path = runtime.string_to_path(game.instance, LEFT_FOOT).unwrap();
+            let chest_path = runtime.string_to_path(game.instance, CHEST).unwrap();
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            let mut space_under = |path: u64| {
+                runtime
+                    .create_action_space(session, game.body_pose, path, NO_OFFSET)
+                    .unwrap()
+            };
+            let waist = space_under(waist_path);
+            let foot = space_under(foot_path);
+            let chest = space_under(chest_path);
+
+            let waist_located = runtime.locate_space(waist, local).unwrap();
+
+            assert_close(waist_located.unwrap(), from_common(waist_pose()));
+            assert_eq!(runtime.locate_space(foot, local), Ok(None));
+            assert_eq!(runtime.locate_space(chest, local), Ok(None));
+        });
+    }
+
+    #[test]
+    fn only_a_tracker_that_is_there_has_the_tracker_profile() {
+        with_a_waist_tracker(|runtime| {
+            let game = game_with_tracker_bindings(runtime);
+            let mut path = |text: &str| runtime.string_to_path(game.instance, text).unwrap();
+            let (waist, foot, chest) = (path(WAIST), path(LEFT_FOOT), path(CHEST));
+            let tracker_profile = path(TRACKER_PROFILE);
+
+            assert_eq!(
+                runtime.current_profile(game.session, waist),
+                Ok(tracker_profile)
+            );
+            assert_eq!(runtime.current_profile(game.session, foot), Ok(0));
+            assert_eq!(runtime.current_profile(game.session, chest), Ok(0));
+        });
+    }
+
+    #[test]
+    fn the_pose_action_is_active_only_for_a_tracker_that_is_there() {
+        with_a_waist_tracker(|runtime| {
+            let game = game_with_tracker_bindings(runtime);
+            let waist = runtime.string_to_path(game.instance, WAIST).unwrap();
+            let foot = runtime.string_to_path(game.instance, LEFT_FOOT).unwrap();
+
+            let at_the_waist = runtime.action_value(game.session, game.body_pose, POSE, waist);
+            let at_the_foot = runtime.action_value(game.session, game.body_pose, POSE, foot);
+
+            assert!(at_the_waist.unwrap().active);
+            assert!(!at_the_foot.unwrap().active);
+        });
+    }
+
+    #[test]
+    fn the_trackers_that_are_there_are_listed_with_both_paths() {
+        with_a_waist_tracker(|runtime| {
+            let game = game_with_tracker_bindings(runtime);
+            let waist = runtime.string_to_path(game.instance, WAIST).unwrap();
+
+            let listed = runtime.tracker_paths(game.instance).unwrap();
+
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].1, waist);
+            assert_eq!(
+                runtime.path_to_string(game.instance, listed[0].0).unwrap(),
+                "/user/vive_tracker_htcx/serial/yumevr_waist"
+            );
+        });
+    }
+
+    #[test]
+    fn a_tracker_that_appears_is_a_profile_change() {
+        with_a_waist_tracker(|runtime| {
+            let game = game_with_tracker_bindings(runtime);
+            assert_eq!(runtime.poll_profile_change(game.instance), Ok(None));
+
+            runtime.sync_actions(game.session, START).unwrap();
+
+            assert_eq!(
+                runtime.poll_profile_change(game.instance),
+                Ok(Some(game.session))
+            );
+            runtime.sync_actions(game.session, START).unwrap();
+            assert_eq!(runtime.poll_profile_change(game.instance), Ok(None));
+        });
+    }
+
+    #[test]
+    fn a_game_with_only_tracker_bindings_has_no_hand_profile() {
+        with_a_waist_tracker(|runtime| {
+            let game = game_with_tracker_bindings(runtime);
+            let right = runtime
+                .string_to_path(game.instance, "/user/hand/right")
+                .unwrap();
+
+            assert_eq!(runtime.current_profile(game.session, right), Ok(0));
+        });
     }
 }

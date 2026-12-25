@@ -522,6 +522,7 @@ mod tests {
                 pose: head_at_x(0.75),
                 input: squeezing,
             },
+            trackers: yume_common::TrackerPoses::NONE,
         };
         let asking = std::thread::spawn(move || client.tracking().unwrap());
 

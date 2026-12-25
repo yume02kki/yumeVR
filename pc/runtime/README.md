@@ -15,6 +15,7 @@ Tested so far, through the mock:
 | Godot 4.8 OpenXR demos, Vulkan renderer (`--rendering-method mobile --rendering-driver vulkan`) | Starts and shows both eyes and the hands. Walking can't be tried, see #46 |
 | Godot 4.8 OpenXR demos, OpenGL renderer (their default) | Does not start in VR, see #25 |
 | The same demo as a Windows program, under Proton (GE-Proton11-19, started with `proton run`, without Steam) | Starts and shows both eyes and the hands |
+| A small Godot 4.8 project whose action map binds `/interaction_profiles/htc/vive_tracker_htcx` | Sees the waist and both feet as Vive trackers, and no tracker for the other roles |
 | A game from Steam | Not tried yet. It needs a Steam account that is logged in |
 
 What works:
@@ -36,3 +37,16 @@ What's missing:
 | `xrResultToString`, `xrStructureTypeToString` | #45 |
 | Steering from the mock's keyboard | #46 |
 | Depth, quad and other extra layers | none yet |
+
+## Body trackers
+
+Trackers the server knows about (waist, left foot, right foot) are shown to games as Vive
+trackers, through `XR_HTCX_vive_tracker_interaction`. A game binds a pose action to
+`/user/vive_tracker_htcx/role/waist/input/grip/pose` (or `left_foot`, `right_foot`) under the
+profile `/interaction_profiles/htc/vive_tracker_htcx`, and locates its action space as it does
+for a hand. A role without a tracker has no profile and cannot be located.
+
+To try it without hardware, start the server with `pretend-trackers`.
+
+Not built: the `XrEventDataViveTrackerConnectedHTCX` event (a game learns about a new tracker
+from the interaction profile change instead), the other roles, and tracker buttons.

@@ -3,10 +3,11 @@
 The yumeVR window. Starting it starts the server too, so this is the one program to run.
 
 ```
-yume-app [software]
+yume-app [software] [pretend-trackers]
 ```
 
 `software` means the same as for `yume-server`: encode on the processor. Use it with `yume-mock`.
+`pretend-trackers` also means the same: three pretend body trackers, shown next to the controllers.
 
 - **Welcome** shows while no headset is connected, with this PC's address to type on the Quest.
 - **Ready** shows the headset's name, and the headset and both controllers with their batteries, green

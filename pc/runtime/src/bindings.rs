@@ -1,3 +1,4 @@
+use crate::trackers::{TRACKER_PROFILE, TrackerBinding};
 use yume_common::ControllerState;
 use yume_ipc::Side;
 
@@ -34,6 +35,7 @@ pub struct Binding {
 pub struct Suggestion {
     pub profile: String,
     pub bindings: Vec<Binding>,
+    pub tracker_poses: Vec<TrackerBinding>,
 }
 
 pub fn side_of(hand_path: &str) -> Option<Side> {
@@ -77,7 +79,18 @@ pub fn choose_profile(suggestions: &[Suggestion]) -> Option<&Suggestion> {
             return found;
         }
     }
-    suggestions.first()
+    suggestions
+        .iter()
+        .find(|suggestion| suggestion.profile != TRACKER_PROFILE)
+}
+
+pub fn tracker_poses_in(suggestions: &[Suggestion]) -> Vec<TrackerBinding> {
+    for suggestion in suggestions {
+        if suggestion.profile == TRACKER_PROFILE {
+            return suggestion.tracker_poses.clone();
+        }
+    }
+    Vec::new()
 }
 
 pub fn number_from(source: Source, input: &ControllerState) -> f32 {
@@ -122,6 +135,7 @@ mod tests {
         Suggestion {
             profile: String::from(profile),
             bindings: Vec::new(),
+            tracker_poses: Vec::new(),
         }
     }
 
@@ -242,5 +256,34 @@ mod tests {
             "Right Hand haptic"
         );
         assert_eq!(readable_name("/user/head"), "/user/head");
+    }
+
+    #[test]
+    fn the_tracker_profile_is_never_chosen_for_the_hands() {
+        let only_trackers = [suggestion_for(TRACKER_PROFILE)];
+        let trackers_first = [
+            suggestion_for(TRACKER_PROFILE),
+            suggestion_for("/interaction_profiles/valve/index_controller"),
+        ];
+
+        assert_eq!(choose_profile(&only_trackers), None);
+        assert_eq!(
+            choose_profile(&trackers_first).unwrap().profile,
+            "/interaction_profiles/valve/index_controller"
+        );
+    }
+
+    #[test]
+    fn tracker_poses_come_from_the_tracker_profile() {
+        let mut trackers = suggestion_for(TRACKER_PROFILE);
+        trackers.tracker_poses.push(TrackerBinding {
+            action: 7,
+            role: yume_common::TrackerRole::Waist,
+            path: String::from("/user/vive_tracker_htcx/role/waist/input/grip/pose"),
+        });
+        let suggestions = [suggestion_for(TOUCH_PROFILE), trackers.clone()];
+
+        assert_eq!(tracker_poses_in(&suggestions), trackers.tracker_poses);
+        assert!(tracker_poses_in(&suggestions[..1]).is_empty());
     }
 }
