@@ -7,14 +7,15 @@ The OpenXR library games load.
 Start `yume-server software` and `yume-mock`, then start the game with
 `XR_RUNTIME_JSON` set to the full path of `yume-runtime.json`.
 
-Tested so far, on Linux through the mock:
+Tested so far, through the mock:
 
 | Program | Result |
 |---|---|
 | `hello_xr -g Vulkan` and `-g Vulkan2` | Works: picture, head, hands, buttons, vibration |
 | Godot 4.8 OpenXR demos, Vulkan renderer (`--rendering-method mobile --rendering-driver vulkan`) | Starts and shows both eyes and the hands. Walking can't be tried, see #46 |
 | Godot 4.8 OpenXR demos, OpenGL renderer (their default) | Does not start in VR, see #25 |
-| A Windows game through Proton | Not tried yet. It needs a Steam account that is logged in |
+| The same demo as a Windows program, under Proton (GE-Proton11-19, started with `proton run`, without Steam) | Starts and shows both eyes and the hands |
+| A game from Steam | Not tried yet. It needs a Steam account that is logged in |
 
 What works:
 
