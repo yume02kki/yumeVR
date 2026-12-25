@@ -116,7 +116,11 @@ impl Scene {
         let tenths = eye_distance_in_tenths_of_a_millimetre(apart);
         let eye_distance = eye_distance_from(Some(tenths));
         let eye_distance = self.pc.tell_eye_distance(eye_distance);
-        self.game.use_eye_distance(eye_distance);
+        if self.game.use_eye_distance(eye_distance) {
+            for eye in &frame.eyes {
+                println!("an eye is at {:?} and sees {:?}", eye.pose, eye.fov);
+            }
+        }
     }
 
     fn talk_to_the_pc(&mut self, hmd: &Hmd, frame: &Frame) {

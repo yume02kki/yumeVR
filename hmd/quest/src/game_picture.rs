@@ -99,8 +99,11 @@ impl GamePicture {
     }
 
     /// The PC draws the eyes as far apart as the HMD told it, so the same distance is used here.
-    pub fn use_eye_distance(&mut self, eye_distance: f32) {
+    /// Says whether the distance is a new one.
+    pub fn use_eye_distance(&mut self, eye_distance: f32) -> bool {
+        let is_new = self.eye_distance != eye_distance;
         self.eye_distance = eye_distance;
+        is_new
     }
 
     pub fn is_showing(&self) -> bool {
