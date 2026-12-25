@@ -12,6 +12,8 @@ uniform vec4 button;
 uniform float lit;
 uniform float pushed;
 uniform vec3 dots[2];
+uniform float pointed_at;
+uniform float held;
 uniform vec3 spinner;
 uniform float spin;
 
@@ -89,8 +91,10 @@ void main() {
     vec3 color = screen_with_button(spot);
 
     // A thin lighter edge sets the window apart from a dark room.
+    // It gets a little brighter when you point at the window, and brighter still when you hold it.
     float outside = distance_to_box(spot - size / 2.0, size / 2.0, CORNER);
-    color = mix(color, LIGHT, 0.10 * covers(-2.0 - outside));
+    float edge = 0.10 + 0.08 * pointed_at + 0.42 * held;
+    color = mix(color, LIGHT, edge * covers(-2.0 - outside));
 
     for (int i = 0; i < 2; i++) {
         float from_dot = length(spot - dots[i].xy) - dots[i].z;

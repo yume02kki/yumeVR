@@ -11,6 +11,8 @@ pub struct Controllers {
     aim: xr::Action<xr::Posef>,
     grip: xr::Action<xr::Posef>,
     trigger: xr::Action<bool>,
+    side_button: xr::Action<bool>,
+    stick: xr::Action<f32>,
     menu_button: xr::Action<bool>,
     hands: Vec<Hand>,
 }
@@ -31,6 +33,10 @@ pub struct Pointer {
     pub grip: Mat4,
     pub trigger_is_held: bool,
     pub trigger_just_pulled: bool,
+    pub side_button_is_held: bool,
+    pub side_button_just_pressed: bool,
+    /// How far the thumbstick is pushed away from you. Less than 0 is towards you.
+    pub stick: f32,
 }
 
 impl Controllers {
@@ -46,6 +52,8 @@ impl Controllers {
         let aim = actions.create_action("aim", "Point", &both_hands)?;
         let grip = actions.create_action("grip", "Hold", &both_hands)?;
         let trigger = actions.create_action("press", "Press", &both_hands)?;
+        let side_button = actions.create_action("grab", "Move the window", &both_hands)?;
+        let stick = actions.create_action("push", "Push or pull the window", &both_hands)?;
         let menu_button = actions.create_action("open_menu", "Open the menu", &[])?;
 
         let mut bindings = vec![xr::Binding::new(
@@ -56,9 +64,13 @@ impl Controllers {
             let aim_path = instance.string_to_path(&format!("{hand}/input/aim/pose"))?;
             let grip_path = instance.string_to_path(&format!("{hand}/input/grip/pose"))?;
             let trigger_path = instance.string_to_path(&format!("{hand}/input/trigger/value"))?;
+            let side_path = instance.string_to_path(&format!("{hand}/input/squeeze/value"))?;
+            let stick_path = instance.string_to_path(&format!("{hand}/input/thumbstick/y"))?;
             bindings.push(xr::Binding::new(&aim, aim_path));
             bindings.push(xr::Binding::new(&grip, grip_path));
             bindings.push(xr::Binding::new(&trigger, trigger_path));
+            bindings.push(xr::Binding::new(&side_button, side_path));
+            bindings.push(xr::Binding::new(&stick, stick_path));
         }
         let quest_controllers =
             instance.string_to_path("/interaction_profiles/oculus/touch_controller")?;
@@ -78,6 +90,8 @@ impl Controllers {
             aim,
             grip,
             trigger,
+            side_button,
+            stick,
             menu_button,
             hands,
         })
@@ -108,12 +122,17 @@ impl Controllers {
                 continue;
             };
             let trigger = self.trigger.state(session, hand.path)?;
+            let side_button = self.side_button.state(session, hand.path)?;
             pointers.push(Pointer {
                 hand: index,
                 aim,
                 grip,
                 trigger_is_held: trigger.current_state,
                 trigger_just_pulled: trigger.changed_since_last_sync && trigger.current_state,
+                side_button_is_held: side_button.current_state,
+                side_button_just_pressed: side_button.changed_since_last_sync
+                    && side_button.current_state,
+                stick: self.stick.state(session, hand.path)?.current_state,
             });
         }
         Ok(pointers)

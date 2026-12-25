@@ -42,11 +42,14 @@ impl Scene {
         hmd: &Hmd,
         frame: &Frame,
     ) -> Result<(), Box<dyn Error>> {
-        self.menu.update_menu_button(frame.menu_button_is_held);
+        if self.menu.update_menu_button(frame.menu_button_is_held) {
+            self.window.open_again();
+        }
         self.menu.play_the_pc();
         let head = place_of(frame.eyes[0].pose);
         self.window
             .open_or_close(self.menu.is_open(), head, frame.seconds);
+        self.window.drag(&frame.pointers, head, frame.seconds);
 
         self.grips = [None; 2];
         self.rays.clear();

@@ -26,6 +26,9 @@ pub struct Look {
     pub pushed: f32,
     /// Center and radius of the dot at the end of each ray. No radius, no dot.
     pub dots: [Vec3; 2],
+    pub pointed_at: f32,
+    /// You are moving the window.
+    pub held: f32,
     pub spinner: Vec3,
     pub spin: f32,
 }
@@ -151,6 +154,8 @@ impl WindowPainter {
         shader.set_float(gl, "pushed", look.pushed);
         shader.set_vec3(gl, "dots[0]", look.dots[0]);
         shader.set_vec3(gl, "dots[1]", look.dots[1]);
+        shader.set_float(gl, "pointed_at", look.pointed_at);
+        shader.set_float(gl, "held", look.held);
         shader.set_vec3(gl, "spinner", look.spinner);
         shader.set_float(gl, "spin", look.spin);
     }

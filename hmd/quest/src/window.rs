@@ -3,6 +3,7 @@
 use crate::controllers::Pointer;
 use crate::drawing::{Button, Drawing, load_fonts};
 use crate::fade::Fade;
+use crate::grab::Grab;
 use crate::hmd::pose_of;
 use crate::window_painter::{Look, MARGIN, WindowPainter};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3};
@@ -21,6 +22,7 @@ const BELOW_YOUR_EYES: f32 = 0.1;
 const SECONDS_TO_OPEN: f32 = 0.2;
 const SECONDS_TO_CHANGE: f32 = 0.3;
 const SECONDS_TO_LIGHT_UP: f32 = 0.12;
+const SECONDS_TO_SHOW_EDGE: f32 = 0.15;
 const SECONDS_TO_PUSH_IN: f32 = 0.06;
 const SECONDS_PER_SPIN: f32 = 1.2;
 const SIZE_WHEN_CLOSED: f32 = 0.94;
@@ -38,6 +40,10 @@ pub struct Window {
     lighting_up: Fade,
     pushing_in: Fade,
     lit_button: Vec4,
+    /// None while you don't hold the window.
+    grab: Option<Grab>,
+    pointed_at: Fade,
+    held: Fade,
     spin: f32,
 }
 
@@ -70,16 +76,46 @@ impl Window {
             lighting_up: Fade::new(SECONDS_TO_LIGHT_UP),
             pushing_in: Fade::new(SECONDS_TO_PUSH_IN),
             lit_button: Vec4::ZERO,
+            grab: None,
+            pointed_at: Fade::new(SECONDS_TO_SHOW_EDGE),
+            held: Fade::new(SECONDS_TO_SHOW_EDGE),
             spin: 0.0,
         })
     }
 
-    /// Opens in front of you, then stays there, so you can look around it.
+    /// Brings the window back in front of you, wherever you left it.
+    pub fn open_again(&mut self) {
+        self.opening.restart();
+    }
+
+    /// Opens in front of you, then stays there until you move it.
     pub fn open_or_close(&mut self, is_open: bool, head: Mat4, seconds: f32) {
         if is_open && self.opening.is_at_start() {
             self.move_in_front_of(head);
         }
+        if !is_open || self.opening.is_at_start() {
+            self.grab = None;
+        }
         self.opening.update(is_open, seconds);
+    }
+
+    /// Point at the window and hold the side button to move it.
+    pub fn drag(&mut self, pointers: &[Pointer], head: Mat4, seconds: f32) {
+        if let Some(grab) = &mut self.grab
+            && let Some(pointer) = pointers.iter().find(|pointer| grab.is_held_by(pointer))
+        {
+            let head = head.w_axis.truncate();
+            self.place = grab.move_window(self.place, pointer, head, seconds);
+            return;
+        }
+        self.grab = None;
+        for pointer in pointers {
+            if pointer.side_button_just_pressed
+                && let Some(hit) = self.hit_from(pointer)
+            {
+                self.grab = Some(Grab::new(pointer, self.place, hit.point));
+            }
+        }
     }
 
     /// Drawing takes longer than one frame, so another thread does it.
@@ -103,6 +139,8 @@ impl Window {
         }
         self.changing.update(true, seconds);
         self.light_up_button(hits, seconds);
+        self.pointed_at.update(!hits.is_empty(), seconds);
+        self.held.update(self.grab.is_some(), seconds);
         self.spin = (self.spin + seconds / SECONDS_PER_SPIN).fract();
 
         let mut dots = [Vec3::ZERO; 2];
@@ -118,6 +156,8 @@ impl Window {
                 lit: self.lighting_up.amount(),
                 pushed: self.pushing_in.amount(),
                 dots,
+                pointed_at: self.pointed_at.amount(),
+                held: self.held.amount(),
                 spinner: self.drawing.spinner,
                 spin: self.spin,
             },
@@ -125,6 +165,13 @@ impl Window {
     }
 
     pub fn hit_from(&self, pointer: &Pointer) -> Option<Hit> {
+        // The ray stays on the point that you hold.
+        if let Some(grab) = &self.grab
+            && grab.is_held_by(pointer)
+        {
+            return Some(self.hit_at(grab.point, pointer));
+        }
+
         let seen_from_window = self.place.inverse() * pointer.aim;
         let start = seen_from_window.w_axis.truncate();
         let direction = seen_from_window.transform_vector3(Vec3::NEG_Z);
@@ -134,19 +181,24 @@ impl Window {
         }
 
         let on_window = start - direction * (start.z / direction.z);
-        let from_center = vec2(on_window.x, -on_window.y) / METERS_PER_UNIT;
-        let spot = DRAWING_SIZE / 2.0 + from_center;
-        let is_inside = spot.cmpge(Vec2::ZERO).all() && spot.cmplt(DRAWING_SIZE).all();
-        is_inside.then(|| Hit {
-            point: self.place.transform_point3(on_window),
-            spot,
-            trigger_is_held: pointer.trigger_is_held,
-        })
+        let hit = self.hit_at(on_window, pointer);
+        let is_inside = hit.spot.cmpge(Vec2::ZERO).all() && hit.spot.cmplt(DRAWING_SIZE).all();
+        is_inside.then_some(hit)
     }
 
-    /// Buttons rest until a new screen is fully there.
+    fn hit_at(&self, on_window: Vec3, pointer: &Pointer) -> Hit {
+        let from_center = vec2(on_window.x, -on_window.y) / METERS_PER_UNIT;
+        Hit {
+            point: self.place.transform_point3(on_window),
+            spot: DRAWING_SIZE / 2.0 + from_center,
+            trigger_is_held: pointer.trigger_is_held,
+        }
+    }
+
+    /// Buttons rest while you move the window, and until a new screen is fully there.
     pub fn button_at(&self, spot: Vec2) -> Option<&Button> {
-        let is_ready = self.next_drawing.is_none() && self.changing.is_at_end();
+        let is_ready =
+            self.grab.is_none() && self.next_drawing.is_none() && self.changing.is_at_end();
         self.drawing.button_at(spot).filter(|_| is_ready)
     }
 

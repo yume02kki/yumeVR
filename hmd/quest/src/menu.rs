@@ -26,6 +26,7 @@ pub struct Menu {
     pc: &'static str,
     is_open: bool,
     button_held_since: Option<Instant>,
+    hold_is_done: bool,
 }
 
 impl Menu {
@@ -36,6 +37,7 @@ impl Menu {
             pc: PC,
             is_open: true,
             button_held_since: None,
+            hold_is_done: false,
         }
     }
 
@@ -60,16 +62,20 @@ impl Menu {
         }
     }
 
-    /// Holding the controller's menu button opens the menu again.
-    pub fn update_menu_button(&mut self, is_held: bool) {
+    /// Holding the controller's menu button opens the menu. True at the moment it does.
+    pub fn update_menu_button(&mut self, is_held: bool) -> bool {
         if !is_held {
             self.button_held_since = None;
-            return;
+            self.hold_is_done = false;
+            return false;
         }
         let since = self.button_held_since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= HOLD_TO_OPEN {
-            self.is_open = true;
+        if self.hold_is_done || since.elapsed() < HOLD_TO_OPEN {
+            return false;
         }
+        self.hold_is_done = true;
+        self.is_open = true;
+        true
     }
 
     /// Plays the PC's part for now. No PC ever answers "Other computer".

@@ -5,6 +5,7 @@ mod controllers;
 mod drawing;
 mod eye_screen;
 mod fade;
+mod grab;
 mod graphics;
 mod hmd;
 mod menu;

@@ -2,11 +2,13 @@
 
 The Quest app. It opens a menu that floats in your real room, where you choose a PC, connect, see the PIN and disconnect. Point a controller at a button and pull the trigger.
 
+To move the window, point at it and hold the side button. While you hold it, the thumbstick pushes it farther or pulls it nearer.
+
 There is no networking yet, so the PC, the PIN and the numbers are examples. The app plays the PC's part:
 
 - **Connect** shows the PIN and connects by itself after a few seconds.
 - **Other computer** shows the PIN too, but nothing ever answers.
-- **Back to the game** closes the menu. Hold the menu button on the left controller to open it again.
+- **Back to the game** closes the menu. Hold the menu button on the left controller to open it again. This also brings back a window that you left somewhere else.
 
 ## Tools
 
@@ -60,6 +62,7 @@ adb logcat -s RustStdoutStderr
 | `src/screens/` | How each screen looks. They are SVG files, and `window.svg` goes around the others |
 | `src/drawing.rs` | Turns a screen into pixels, and finds the button at a spot |
 | `src/window.rs` | The floating window: where it is, what you point at, and how it moves |
+| `src/grab.rs` | Moves the window with your hand |
 | `src/window_painter.rs`, `src/window.frag` | Paint the window, with everything on it that moves |
 | `src/fade.rs` | A number that glides between 0 and 1. Every animation uses it |
 | `src/controllers.rs` | Where the controllers are, where they point and what you press |
