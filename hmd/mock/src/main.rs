@@ -1,15 +1,18 @@
 mod mock;
 mod movement;
+mod window;
 
 use mock::Mock;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use window::PictureWindow;
 use yume_common::HmdTime;
 use yume_net::{Connection, DEFAULT_UDP_PORT, UdpLink};
 
 const STEP_PAUSE: Duration = Duration::from_millis(1);
 const REPORT_INTERVAL_NANOS: u64 = 1_000_000_000;
+const WINDOW_REFRESH_NANOS: u64 = 1_000_000_000 / 90;
 
 fn main() {
     let Some(pc_address) = pc_address_from_arguments() else {
@@ -48,6 +51,8 @@ fn pc_address_from_arguments() -> Option<SocketAddr> {
 fn run(mut mock: Mock, picture_path: Option<String>) {
     let started = Instant::now();
     let mut last_report = HmdTime::from_nanos(0);
+    let mut last_refresh = HmdTime::from_nanos(0);
+    let mut window = open_window();
     loop {
         let now = HmdTime::from_nanos(started.elapsed().as_nanos() as u64);
         if let Err(error) = mock.step(now) {
@@ -57,6 +62,12 @@ fn run(mut mock: Mock, picture_path: Option<String>) {
             println!("{}", report_line(&mock, now));
             save_newest_picture(&mock, &picture_path);
             last_report = now;
+        }
+        if now.nanos_since(last_refresh) >= WINDOW_REFRESH_NANOS {
+            last_refresh = now;
+            if !refresh_window(&mut window, &mock) {
+                return;
+            }
         }
         sleep(STEP_PAUSE);
     }
@@ -90,4 +101,28 @@ fn save_newest_picture(mock: &Mock, picture_path: &Option<String>) {
     if let Err(error) = std::fs::write(path, bytes) {
         println!("could not save the picture to {path}: {error}");
     }
+}
+
+fn open_window() -> Option<PictureWindow> {
+    match PictureWindow::open() {
+        Ok(window) => Some(window),
+        Err(error) => {
+            println!("running without a window: {error}");
+            None
+        }
+    }
+}
+
+fn refresh_window(window: &mut Option<PictureWindow>, mock: &Mock) -> bool {
+    let Some(open_window) = window else {
+        return true;
+    };
+    if open_window.wants_to_close() {
+        return false;
+    }
+    if let Err(error) = open_window.show(mock.newest_picture()) {
+        println!("the window stopped working: {error}");
+        *window = None;
+    }
+    true
 }
