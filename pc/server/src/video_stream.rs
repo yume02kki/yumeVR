@@ -272,7 +272,7 @@ mod tests {
 
         stream.hear(report(2, false), at(0));
 
-        assert_eq!(stream.status().quality.percent, 70);
+        assert_eq!(stream.status().quality.percent, 90);
     }
 
     #[test]

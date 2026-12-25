@@ -1,8 +1,12 @@
 use crate::PacketLink;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::time::Duration;
 
 const RECEIVE_BUFFER_SIZE: usize = 2048;
+/// A big video frame can fill the room the system keeps for packets on their way out.
+const TRIES_WHILE_THERE_IS_NO_ROOM: u32 = 200;
+const WAIT_FOR_ROOM: Duration = Duration::from_micros(50);
 
 pub struct UdpLink {
     socket: UdpSocket,
@@ -45,8 +49,20 @@ impl PacketLink for UdpLink {
         let Some(peer) = self.peer else {
             return Ok(());
         };
-        self.socket.send_to(packet, peer)?;
-        Ok(())
+        let mut tries = 0;
+        loop {
+            match self.socket.send_to(packet, peer) {
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    tries += 1;
+                    if tries == TRIES_WHILE_THERE_IS_NO_ROOM {
+                        return Err(error);
+                    }
+                    std::thread::sleep(WAIT_FOR_ROOM);
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn receive(&mut self) -> io::Result<Option<Vec<u8>>> {
