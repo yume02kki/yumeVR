@@ -4,7 +4,10 @@
 //! used.
 
 use crate::layout::{Area, area_for_view, is_inside, without_alpha};
-use crate::overlay_pass::{OverlayPass, OverlayQuad, memory_type_in};
+use crate::overlay_pass::{
+    DrawnOnTop, EyeDraw, GameLayer, LayerDraw, OverlayPass, SourceSets, destroy_source_sets,
+    layer_bytes, memory_type_in,
+};
 use ash::vk;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
@@ -116,6 +119,7 @@ struct Imported {
     layers: u32,
     images: Vec<vk::Image>,
     memories: Vec<vk::DeviceMemory>,
+    sets: SourceSets,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -216,8 +220,19 @@ impl Compositor {
             layers: source.layers,
             images: Vec::new(),
             memories: Vec::new(),
+            sets: SourceSets::NONE,
         };
-        let outcome = self.import(&mut imported, source);
+        let format = vk::Format::from_raw(source.vulkan_format as i32);
+        let mut outcome = self.import(&mut imported, source);
+        if outcome.is_ok()
+            && let Some(pass) = &self.overlay
+        {
+            let layers = imported.layers;
+            match pass.source_sets(&self.device, &imported.images, format, layers) {
+                Ok(sets) => imported.sets = sets,
+                Err(error) => outcome = Err(error),
+            }
+        }
         if outcome.is_err() {
             self.destroy(&imported);
             return outcome;
@@ -249,18 +264,18 @@ impl Compositor {
     pub fn merge(
         &mut self,
         views: &[SourceView],
-        overlay: &[Vec<OverlayQuad>],
+        on_top: &[DrawnOnTop],
     ) -> Result<Vec<u8>, CompositorError> {
-        self.merge_and_wait(views, overlay, Output::Bytes)?;
+        self.merge_and_wait(views, on_top, Output::Bytes)?;
         self.read_frame()
     }
 
     pub fn merge_for_the_encoder(
         &mut self,
         views: &[SourceView],
-        overlay: &[Vec<OverlayQuad>],
+        on_top: &[DrawnOnTop],
     ) -> Result<(), CompositorError> {
-        self.merge_and_wait(views, overlay, Output::Encoder)
+        self.merge_and_wait(views, on_top, Output::Encoder)
     }
 
     pub fn set_overlay_picture(
@@ -301,7 +316,7 @@ impl Compositor {
     fn merge_and_wait(
         &mut self,
         views: &[SourceView],
-        overlay: &[Vec<OverlayQuad>],
+        on_top: &[DrawnOnTop],
         output: Output,
     ) -> Result<(), CompositorError> {
         let mut blits = Vec::new();
@@ -309,7 +324,7 @@ impl Compositor {
             let to = area_for_view(index as u32, views.len() as u32, self.width, self.height);
             blits.push(self.blit_for(view, to)?);
         }
-        self.record(&blits, overlay, output)?;
+        self.record(&blits, on_top, output)?;
         let command_list = [self.commands];
         let submit = vk::SubmitInfo::default().command_buffers(&command_list);
         unsafe {
@@ -321,7 +336,7 @@ impl Compositor {
         Ok(())
     }
 
-    fn blit_for(&self, view: &SourceView, to: Area) -> Result<Blit, CompositorError> {
+    fn swapchain_shown_by(&self, view: &SourceView) -> Result<&Imported, CompositorError> {
         let found = self
             .swapchains
             .iter()
@@ -329,45 +344,92 @@ impl Compositor {
         let Some(swapchain) = found else {
             return Err(CompositorError::UnknownImage);
         };
-        let Some(image) = swapchain.images.get(view.image as usize) else {
+        if view.image as usize >= swapchain.images.len() {
             return Err(CompositorError::UnknownImage);
+        }
+        let shown = Area {
+            x: view.x,
+            y: view.y,
+            width: view.width,
+            height: view.height,
         };
+        if !is_inside(shown, swapchain.width, swapchain.height) {
+            return Err(CompositorError::BadView);
+        }
+        if view.layer >= swapchain.layers {
+            return Err(CompositorError::BadView);
+        }
+        Ok(swapchain)
+    }
+
+    fn blit_for(&self, view: &SourceView, to: Area) -> Result<Blit, CompositorError> {
+        let swapchain = self.swapchain_shown_by(view)?;
         let from = Area {
             x: view.x,
             y: view.y,
             width: view.width,
             height: view.height,
         };
-        if !is_inside(from, swapchain.width, swapchain.height) {
-            return Err(CompositorError::BadView);
-        }
-        if view.layer >= swapchain.layers {
-            return Err(CompositorError::BadView);
-        }
         Ok(Blit {
-            image: *image,
+            image: swapchain.images[view.image as usize],
             layer: view.layer,
             from,
             to,
         })
     }
 
+    fn layer_draws(&self, layers: &[GameLayer], sampled: &mut Vec<vk::Image>) -> Vec<LayerDraw> {
+        let mut draws = Vec::new();
+        for layer in layers {
+            let view = &layer.source;
+            let Ok(swapchain) = self.swapchain_shown_by(view) else {
+                continue;
+            };
+            let set_index = (view.image * swapchain.layers + view.layer) as usize;
+            let Some(set) = swapchain.sets.sets.get(set_index) else {
+                continue;
+            };
+            let image = swapchain.images[view.image as usize];
+            if !sampled.contains(&image) {
+                sampled.push(image);
+            }
+            draws.push(LayerDraw {
+                set: *set,
+                bytes: layer_bytes(layer, swapchain.width, swapchain.height),
+            });
+        }
+        draws
+    }
+
     fn record(
         &mut self,
         blits: &[Blit],
-        overlay: &[Vec<OverlayQuad>],
+        on_top: &[DrawnOnTop],
         output: Output,
     ) -> Result<(), CompositorError> {
         let mut eyes = Vec::new();
-        for (eye, quads) in overlay.iter().enumerate() {
-            let area = area_for_view(eye as u32, overlay.len() as u32, self.width, self.height);
-            eyes.push((area, quads.as_slice()));
+        let mut sampled: Vec<vk::Image> = Vec::new();
+        for (eye, drawn) in on_top.iter().enumerate() {
+            let area = area_for_view(eye as u32, on_top.len() as u32, self.width, self.height);
+            eyes.push(EyeDraw {
+                area,
+                layers: self.layer_draws(&drawn.layers, &mut sampled),
+                menu: &drawn.menu,
+            });
         }
-        let mut sources: Vec<vk::Image> = Vec::new();
+        let mut sources = sampled.clone();
         for blit in blits {
             if !sources.contains(&blit.image) {
                 sources.push(blit.image);
             }
+        }
+        let copied_from = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let read_by_shaders = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let mut show_to_shaders = Vec::new();
+        let mut hide_from_shaders = Vec::new();
+        for image in &sampled {
+            show_to_shaders.push(layout_change(*image, copied_from, read_by_shaders));
+            hide_from_shaders.push(layout_change(*image, read_by_shaders, copied_from));
         }
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -417,14 +479,17 @@ impl Compositor {
                     vk::Filter::LINEAR,
                 );
             }
-            self.change(&give_back_to_the_game);
-            if let Some(pass) = &mut self.overlay
-                && pass.has_a_picture()
+            if let Some(pass) = &mut self.overlay {
+                pass.copy_new_picture(&self.device, self.commands);
+            }
+            self.change(&show_to_shaders);
+            if let Some(pass) = &self.overlay
                 && !eyes.is_empty()
             {
-                pass.copy_new_picture(&self.device, self.commands);
                 pass.draw(&self.device, self.commands, &eyes);
             }
+            self.change(&hide_from_shaders);
+            self.change(&give_back_to_the_game);
             self.change(&[frame_to_read_from]);
             if output == Output::Bytes {
                 self.device.cmd_copy_image_to_buffer(
@@ -648,6 +713,7 @@ impl Drop for Compositor {
 }
 
 fn destroy_imported(device: &ash::Device, imported: &Imported) {
+    destroy_source_sets(device, &imported.sets);
     unsafe {
         for image in &imported.images {
             device.destroy_image(*image, None);
@@ -704,6 +770,22 @@ fn source_change(
         .src_queue_family_index(from_family)
         .dst_queue_family_index(to_family)
         .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+        .image(image)
+        .subresource_range(EVERY_LAYER)
+}
+
+fn layout_change(
+    image: vk::Image,
+    from: vk::ImageLayout,
+    to: vk::ImageLayout,
+) -> vk::ImageMemoryBarrier<'static> {
+    vk::ImageMemoryBarrier::default()
+        .old_layout(from)
+        .new_layout(to)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .src_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::SHADER_READ)
+        .dst_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::SHADER_READ)
         .image(image)
         .subresource_range(EVERY_LAYER)
 }

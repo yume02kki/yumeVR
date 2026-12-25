@@ -1,5 +1,6 @@
 //! The PC side. `RunningServer` connects the modules together; main.rs and yume-app both run it.
 
+mod game_layers;
 mod games;
 mod running;
 mod server;

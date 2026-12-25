@@ -1,4 +1,4 @@
-use crate::game::{GameEvent, MOST_IMAGES_IN_A_SWAPCHAIN, Tracking};
+use crate::game::{FrameLayer, GameEvent, MOST_EXTRA_LAYERS, MOST_IMAGES_IN_A_SWAPCHAIN, Tracking};
 use crate::wire::{REQUEST_SIZE, Request, read_request, tracking_answer};
 use rustix::io::Errno;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
@@ -23,6 +23,7 @@ struct Client {
     stream: UnixStream,
     unread: Vec<u8>,
     images: VecDeque<OwnedFd>,
+    layers: Vec<FrameLayer>,
 }
 
 impl IpcServer {
@@ -70,6 +71,7 @@ impl IpcServer {
                     stream,
                     unread: Vec::new(),
                     images: VecDeque::new(),
+                    layers: Vec::new(),
                 });
                 self.next_game += 1;
             }
@@ -149,7 +151,14 @@ impl Client {
             Request::SwapchainDestroyed { handle } => {
                 events.push(GameEvent::SwapchainDestroyed { game, handle });
             }
-            Request::FrameEnded(frame) => {
+            Request::LayerAdded(layer) => {
+                if self.layers.len() == MOST_EXTRA_LAYERS {
+                    return false;
+                }
+                self.layers.push(layer);
+            }
+            Request::FrameEnded(mut frame) => {
+                frame.layers = std::mem::take(&mut self.layers);
                 events.push(GameEvent::FrameEnded { game, frame });
             }
         }
@@ -160,7 +169,10 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Buzz, FrameView, GameFrame, Hand, IpcClient, IpcError, Side, SwapchainInfo};
+    use crate::{
+        Buzz, FrameView, GameFrame, Hand, IpcClient, IpcError, LayerAlpha, LayerPlace, SeenBy,
+        Side, SwapchainInfo,
+    };
     use std::fs::File;
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
@@ -168,6 +180,7 @@ mod tests {
     use std::thread::sleep;
     use std::time::{Duration, Instant};
     use yume_common::ControllerState;
+    use yume_common::Eye;
     use yume_common::Pose;
 
     const SHORT_WAIT: Duration = Duration::from_millis(200);
@@ -437,17 +450,34 @@ mod tests {
     #[test]
     fn frames_and_destroyed_swapchains_arrive_in_order() {
         let (mut server, mut client) = connected_pair();
+        let view = FrameView {
+            swapchain: 7,
+            image: 1,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 1832,
+            height: 1920,
+        };
+        let sign = FrameLayer {
+            view,
+            alpha: LayerAlpha::Straight,
+            place: LayerPlace::Quad {
+                seen_from_the_head: Pose::IDENTITY,
+                width: 1.0,
+                height: 0.5,
+                seen_by: SeenBy::BothEyes,
+            },
+        };
+        let second_picture = FrameLayer {
+            view,
+            alpha: LayerAlpha::Premultiplied,
+            place: LayerPlace::WholeEye(Eye::Right),
+        };
         let frame = GameFrame {
             head: head_at_x(0.5),
-            views: vec![FrameView {
-                swapchain: 7,
-                image: 1,
-                layer: 0,
-                x: 0,
-                y: 0,
-                width: 1832,
-                height: 1920,
-            }],
+            views: vec![view],
+            layers: vec![sign, second_picture],
         };
 
         client.end_frame(frame.clone()).unwrap();
@@ -468,6 +498,71 @@ mod tests {
             events[1],
             GameEvent::SwapchainDestroyed { game: 1, handle: 7 }
         ));
+    }
+
+    #[test]
+    fn the_layers_of_one_frame_do_not_stay_for_the_next() {
+        let (mut server, mut client) = connected_pair();
+        let view = FrameView {
+            swapchain: 7,
+            image: 0,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        };
+        let layer = FrameLayer {
+            view,
+            alpha: LayerAlpha::Opaque,
+            place: LayerPlace::WholeEye(Eye::Left),
+        };
+        let mut frame = GameFrame {
+            head: None,
+            views: vec![view],
+            layers: vec![layer],
+        };
+
+        client.end_frame(frame.clone()).unwrap();
+        frame.layers.clear();
+        client.end_frame(frame).unwrap();
+        let events = server.answer_requests(&Tracking::NOTHING);
+
+        let mut layer_counts = Vec::new();
+        for event in &events {
+            if let GameEvent::FrameEnded { frame, .. } = event {
+                layer_counts.push(frame.layers.len());
+            }
+        }
+        assert_eq!(layer_counts, [1, 0]);
+    }
+
+    #[test]
+    fn a_client_that_sends_too_many_layers_is_dropped() {
+        let (mut server, mut client) = connected_pair();
+        let layer = FrameLayer {
+            view: FrameView {
+                swapchain: 7,
+                image: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 64,
+            },
+            alpha: LayerAlpha::Opaque,
+            place: LayerPlace::WholeEye(Eye::Left),
+        };
+        let frame = GameFrame {
+            head: None,
+            views: Vec::new(),
+            layers: vec![layer; MOST_EXTRA_LAYERS + 1],
+        };
+
+        client.end_frame(frame).unwrap();
+        let events = server.answer_requests(&Tracking::NOTHING);
+
+        assert!(matches!(events[..], [GameEvent::GameLeft { game: 1 }]));
     }
 
     #[test]

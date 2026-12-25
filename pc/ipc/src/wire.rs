@@ -1,9 +1,9 @@
 use crate::game::{
-    Buzz, FrameView, GameFrame, Hand, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME, Side,
-    SwapchainInfo, Tracking,
+    Buzz, FrameLayer, FrameView, GameFrame, Hand, LayerAlpha, LayerPlace,
+    MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME, SeenBy, Side, SwapchainInfo, Tracking,
 };
 use yume_common::{
-    ControllerState, Pose, Position, Rotation, TRACKER_COUNT, TrackerPoses, TrackerRole,
+    ControllerState, Eye, Pose, Position, Rotation, TRACKER_COUNT, TrackerPoses, TrackerRole,
 };
 
 pub(crate) const REQUEST_SIZE: usize = 128;
@@ -18,6 +18,13 @@ const SWAPCHAIN_CREATED: u8 = 2;
 const SWAPCHAIN_DESTROYED: u8 = 3;
 const FRAME_ENDED: u8 = 4;
 const VIBRATION: u8 = 5;
+const LAYER_ADDED: u8 = 6;
+const OPAQUE: u8 = 0;
+const PREMULTIPLIED: u8 = 1;
+const STRAIGHT: u8 = 2;
+const WHOLE_EYE: u8 = 0;
+const QUAD: u8 = 1;
+const BOTH_EYES: u8 = 0;
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const PRIMARY_BIT: u8 = 1;
@@ -38,6 +45,7 @@ pub(crate) enum Request {
     SwapchainDestroyed {
         handle: u64,
     },
+    LayerAdded(FrameLayer),
     FrameEnded(GameFrame),
 }
 
@@ -57,6 +65,49 @@ impl Writer {
                 self.put(&pose_bytes(pose));
             }
             None => self.put(&[NOT_TRACKED; TRACKED_POSE_SIZE]),
+        }
+    }
+
+    fn put_view(&mut self, view: &FrameView) {
+        self.put(&view.swapchain.to_le_bytes());
+        let numbers = [
+            view.image,
+            view.layer,
+            view.x,
+            view.y,
+            view.width,
+            view.height,
+        ];
+        for number in numbers {
+            self.put(&number.to_le_bytes());
+        }
+    }
+
+    fn put_layer(&mut self, layer: &FrameLayer) {
+        let alpha = match layer.alpha {
+            LayerAlpha::Opaque => OPAQUE,
+            LayerAlpha::Premultiplied => PREMULTIPLIED,
+            LayerAlpha::Straight => STRAIGHT,
+        };
+        self.put(&[alpha]);
+        self.put_view(&layer.view);
+        match layer.place {
+            LayerPlace::WholeEye(eye) => self.put(&[WHOLE_EYE, eye_byte(eye)]),
+            LayerPlace::Quad {
+                seen_from_the_head,
+                width,
+                height,
+                seen_by,
+            } => {
+                let eyes = match seen_by {
+                    SeenBy::BothEyes => BOTH_EYES,
+                    SeenBy::OneEye(eye) => eye_byte(eye),
+                };
+                self.put(&[QUAD, eyes]);
+                self.put(&pose_bytes(seen_from_the_head));
+                self.put(&width.to_le_bytes());
+                self.put(&height.to_le_bytes());
+            }
         }
     }
 
@@ -136,6 +187,47 @@ impl Reader<'_> {
         }
     }
 
+    fn view(&mut self) -> FrameView {
+        FrameView {
+            swapchain: self.u64(),
+            image: self.u32(),
+            layer: self.u32(),
+            x: self.u32(),
+            y: self.u32(),
+            width: self.u32(),
+            height: self.u32(),
+        }
+    }
+
+    fn layer(&mut self) -> Option<FrameLayer> {
+        let alpha = match self.u8() {
+            OPAQUE => LayerAlpha::Opaque,
+            PREMULTIPLIED => LayerAlpha::Premultiplied,
+            STRAIGHT => LayerAlpha::Straight,
+            _ => return None,
+        };
+        let view = self.view();
+        let kind = self.u8();
+        let eyes = self.u8();
+        let place = match kind {
+            WHOLE_EYE => LayerPlace::WholeEye(eye_from(eyes)?),
+            QUAD => {
+                let seen_by = match eyes {
+                    BOTH_EYES => SeenBy::BothEyes,
+                    one => SeenBy::OneEye(eye_from(one)?),
+                };
+                LayerPlace::Quad {
+                    seen_from_the_head: self.pose(),
+                    width: self.f32(),
+                    height: self.f32(),
+                    seen_by,
+                }
+            }
+            _ => return None,
+        };
+        Some(FrameLayer { view, alpha, place })
+    }
+
     fn tracked_pose(&mut self) -> Option<Option<Pose>> {
         let tracked = self.u8();
         let pose = self.pose();
@@ -160,6 +252,21 @@ impl Reader<'_> {
                 w: self.f32(),
             },
         }
+    }
+}
+
+fn eye_byte(eye: Eye) -> u8 {
+    match eye {
+        Eye::Left => LEFT,
+        Eye::Right => RIGHT,
+    }
+}
+
+fn eye_from(byte: u8) -> Option<Eye> {
+    match byte {
+        LEFT => Some(Eye::Left),
+        RIGHT => Some(Eye::Right),
+        _ => None,
     }
 }
 
@@ -218,19 +325,12 @@ pub(crate) fn write_request(request: &Request) -> Option<[u8; REQUEST_SIZE]> {
             writer.put(&[FRAME_ENDED, frame.views.len() as u8]);
             writer.put_tracked_pose(frame.head);
             for view in &frame.views {
-                writer.put(&view.swapchain.to_le_bytes());
-                let numbers = [
-                    view.image,
-                    view.layer,
-                    view.x,
-                    view.y,
-                    view.width,
-                    view.height,
-                ];
-                for number in numbers {
-                    writer.put(&number.to_le_bytes());
-                }
+                writer.put_view(view);
             }
+        }
+        Request::LayerAdded(layer) => {
+            writer.put(&[LAYER_ADDED]);
+            writer.put_layer(layer);
         }
     }
     let mut bytes = [0; REQUEST_SIZE];
@@ -283,18 +383,16 @@ pub(crate) fn read_request(bytes: &[u8; REQUEST_SIZE]) -> Option<Request> {
             let head = reader.tracked_pose()?;
             let mut views = Vec::new();
             for _ in 0..view_count {
-                views.push(FrameView {
-                    swapchain: reader.u64(),
-                    image: reader.u32(),
-                    layer: reader.u32(),
-                    x: reader.u32(),
-                    y: reader.u32(),
-                    width: reader.u32(),
-                    height: reader.u32(),
-                });
+                views.push(reader.view());
             }
-            Some(Request::FrameEnded(GameFrame { head, views }))
+            let layers = Vec::new();
+            Some(Request::FrameEnded(GameFrame {
+                head,
+                views,
+                layers,
+            }))
         }
+        LAYER_ADDED => Some(Request::LayerAdded(reader.layer()?)),
         _ => None,
     }
 }
@@ -470,16 +568,64 @@ mod tests {
             Request::FrameEnded(GameFrame {
                 head: Some(SAMPLE),
                 views: vec![view_of(7), view_of(8)],
+                layers: Vec::new(),
             }),
             Request::FrameEnded(GameFrame {
                 head: None,
                 views: Vec::new(),
+                layers: Vec::new(),
             }),
         ];
 
         for request in requests {
             assert_eq!(round_trip(&request), Some(request));
         }
+    }
+
+    fn layer_placed(place: LayerPlace, alpha: LayerAlpha) -> FrameLayer {
+        FrameLayer {
+            view: view_of(4),
+            alpha,
+            place,
+        }
+    }
+
+    #[test]
+    fn every_kind_of_layer_survives_the_trip() {
+        let mut seen_from_the_head = Pose::IDENTITY;
+        seen_from_the_head.position.z = -2.0;
+        let quad_for = |seen_by| LayerPlace::Quad {
+            seen_from_the_head,
+            width: 1.5,
+            height: 0.75,
+            seen_by,
+        };
+        let layers = [
+            layer_placed(LayerPlace::WholeEye(Eye::Left), LayerAlpha::Opaque),
+            layer_placed(LayerPlace::WholeEye(Eye::Right), LayerAlpha::Premultiplied),
+            layer_placed(quad_for(SeenBy::BothEyes), LayerAlpha::Straight),
+            layer_placed(quad_for(SeenBy::OneEye(Eye::Left)), LayerAlpha::Opaque),
+            layer_placed(quad_for(SeenBy::OneEye(Eye::Right)), LayerAlpha::Opaque),
+        ];
+
+        for layer in layers {
+            let request = Request::LayerAdded(layer);
+            assert_eq!(round_trip(&request), Some(request));
+        }
+    }
+
+    #[test]
+    fn a_layer_with_an_unknown_eye_or_alpha_is_refused() {
+        let layer = layer_placed(LayerPlace::WholeEye(Eye::Left), LayerAlpha::Opaque);
+        let good = write_request(&Request::LayerAdded(layer)).unwrap();
+
+        let mut bad_alpha = good;
+        bad_alpha[1] = 9;
+        let mut bad_eye = good;
+        bad_eye[35] = 9;
+
+        assert_eq!(read_request(&bad_alpha), None);
+        assert_eq!(read_request(&bad_eye), None);
     }
 
     #[test]
@@ -520,10 +666,12 @@ mod tests {
         let request = Request::FrameEnded(GameFrame {
             head: None,
             views: vec![view_of(1), view_of(2), view_of(3)],
+            layers: Vec::new(),
         });
         let mut bytes = write_request(&Request::FrameEnded(GameFrame {
             head: None,
             views: Vec::new(),
+            layers: Vec::new(),
         }))
         .unwrap();
         bytes[1] = 3;

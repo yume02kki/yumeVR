@@ -8,4 +8,4 @@ mod overlay_pass;
 pub use compositor::{
     Compositor, CompositorError, SharedFrame, SourceImages, SourceView, SwapchainKey,
 };
-pub use overlay_pass::OverlayQuad;
+pub use overlay_pass::{DrawnOnTop, GameLayer, LayerBlend, OverlayQuad};

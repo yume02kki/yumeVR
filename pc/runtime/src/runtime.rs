@@ -7,9 +7,11 @@ use crate::frames::{Begun, FrameTiming, Frames, REFRESH_RATE};
 use crate::input::{Inputs, Value};
 use crate::log::log;
 use crate::paths::Paths;
-use crate::pose_math::from_common;
+use crate::pose_math::{combine, from_common, to_common};
 use crate::spaces::{Device, Origin, Poses, Space, locate};
-use crate::swapchains::{LayerView, Swapchain, SwapchainRequest, check_request};
+use crate::swapchains::{
+    ExtraLayer, ExtraPlace, LayerView, Swapchain, SwapchainRequest, check_request,
+};
 use crate::trackers::{
     TRACKER_EXTENSION, TRACKER_PROFILE, TrackerBinding, TrackerPath, persistent_path, role_path,
     role_posed_by, tracker_at,
@@ -20,8 +22,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use yume_common::TrackerRole;
 use yume_ipc::{
-    Buzz, DEFAULT_ANSWER_WAIT, FrameView, GameFrame, IpcClient, IpcError, MOST_VIEWS_IN_A_FRAME,
-    SwapchainInfo, Tracking,
+    Buzz, DEFAULT_ANSWER_WAIT, FrameLayer, FrameView, GameFrame, IpcClient, IpcError, LayerPlace,
+    MOST_EXTRA_LAYERS, MOST_VIEWS_IN_A_FRAME, SwapchainInfo, Tracking,
 };
 
 pub const RUNTIME_NAME: &str = "yumeVR";
@@ -51,7 +53,7 @@ pub const EYE_HEIGHT: u32 = 1920;
 pub const SYSTEM_NAME: &str = "yumeVR HMD";
 pub const MAX_SWAPCHAIN_WIDTH: u32 = EYE_WIDTH * 2;
 pub const MAX_SWAPCHAIN_HEIGHT: u32 = EYE_HEIGHT;
-pub const MAX_LAYERS: u32 = 16;
+pub const MAX_LAYERS: u32 = 1 + MOST_EXTRA_LAYERS as u32;
 pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 4] = [
     xr::ReferenceSpaceType::VIEW,
     xr::ReferenceSpaceType::LOCAL,
@@ -219,28 +221,71 @@ impl Instance {
         }
     }
 
-    fn frame_for_the_server(&mut self, views: &[LayerView]) -> Result<GameFrame, xr::Result> {
+    fn frame_for_the_server(
+        &mut self,
+        views: &[LayerView],
+        extra: &[ExtraLayer],
+    ) -> Result<GameFrame, xr::Result> {
         let mut frame = GameFrame {
             head: self.tracking.head,
             views: Vec::new(),
+            layers: Vec::new(),
         };
         for view in views {
-            let swapchain = self.swapchain(view.swapchain)?;
-            swapchain.check_layer_view(view)?;
-            let Some(image) = swapchain.last_released() else {
-                return Err(xr::Result::ERROR_LAYER_INVALID);
+            frame.views.push(self.view_for_the_server(view)?);
+        }
+        for layer in extra {
+            let view = self.view_for_the_server(&layer.view)?;
+            let Some(place) = self.place_for_the_server(layer.place)? else {
+                continue;
             };
-            frame.views.push(FrameView {
-                swapchain: view.swapchain,
-                image,
-                layer: view.layer,
-                x: view.x as u32,
-                y: view.y as u32,
-                width: view.width as u32,
-                height: view.height as u32,
+            frame.layers.push(FrameLayer {
+                view,
+                alpha: layer.alpha,
+                place,
             });
         }
         Ok(frame)
+    }
+
+    fn view_for_the_server(&mut self, view: &LayerView) -> Result<FrameView, xr::Result> {
+        let swapchain = self.swapchain(view.swapchain)?;
+        swapchain.check_layer_view(view)?;
+        let Some(image) = swapchain.last_released() else {
+            return Err(xr::Result::ERROR_LAYER_INVALID);
+        };
+        Ok(FrameView {
+            swapchain: view.swapchain,
+            image,
+            layer: view.layer,
+            x: view.x as u32,
+            y: view.y as u32,
+            width: view.width as u32,
+            height: view.height as u32,
+        })
+    }
+
+    fn place_for_the_server(&self, place: ExtraPlace) -> Result<Option<LayerPlace>, xr::Result> {
+        let (space, pose, width, height, seen_by) = match place {
+            ExtraPlace::WholeEye(eye) => return Ok(Some(LayerPlace::WholeEye(eye))),
+            ExtraPlace::Quad {
+                space,
+                pose,
+                width,
+                height,
+                seen_by,
+            } => (space, pose, width, height, seen_by),
+        };
+        check_rotation(pose)?;
+        let mut quad = self.space(space)?;
+        quad.offset = combine(quad.offset, pose);
+        let seen_from_the_head = locate(&quad, &eye_space(0.0), &self.poses());
+        Ok(seen_from_the_head.map(|pose| LayerPlace::Quad {
+            seen_from_the_head: to_common(pose),
+            width,
+            height,
+            seen_by,
+        }))
     }
 
     fn ask_where_everything_is(&mut self) {
@@ -541,16 +586,17 @@ impl Runtime {
         session: u64,
         blend_mode: xr::EnvironmentBlendMode,
         views: &[LayerView],
+        extra: &[ExtraLayer],
     ) -> Result<(), xr::Result> {
         let instance = self.only_instance()?;
         instance.running_session(session)?;
         if blend_mode != xr::EnvironmentBlendMode::OPAQUE {
             return Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED);
         }
-        if views.len() > MOST_VIEWS_IN_A_FRAME {
+        if views.len() > MOST_VIEWS_IN_A_FRAME || extra.len() > MOST_EXTRA_LAYERS {
             return Err(xr::Result::ERROR_LAYER_LIMIT_EXCEEDED);
         }
-        let frame = instance.frame_for_the_server(views)?;
+        let frame = instance.frame_for_the_server(views, extra)?;
         let session = instance.running_session(session)?;
         session.frames.end()?;
         session.frames_ended += 1;
@@ -1127,8 +1173,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::Duration;
+    use yume_common::Eye;
     use yume_common::{Pose, Position, Rotation};
-    use yume_ipc::IpcServer;
+    use yume_ipc::{IpcServer, LayerAlpha, SeenBy};
 
     const NO_SUCH_HANDLE: u64 = 999;
     const HMD: xr::FormFactor = xr::FormFactor::HEAD_MOUNTED_DISPLAY;
@@ -1887,7 +1934,7 @@ mod tests {
                 Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
             );
             assert_eq!(
-                runtime.end_frame(session, OPAQUE, &[]),
+                runtime.end_frame(session, OPAQUE, &[], &[]),
                 Err(xr::Result::ERROR_SESSION_NOT_RUNNING)
             );
         });
@@ -1900,7 +1947,7 @@ mod tests {
 
             let first = runtime.wait_frame(session, START).unwrap();
             assert_eq!(runtime.begin_frame(session), Ok(Begun::Fresh));
-            assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[], &[]), Ok(()));
             let second = runtime.wait_frame(session, START + 1).unwrap();
 
             assert!(first.should_render);
@@ -1932,10 +1979,10 @@ mod tests {
             runtime.begin_frame(session).unwrap();
 
             assert_eq!(
-                runtime.end_frame(session, xr::EnvironmentBlendMode::ADDITIVE, &[]),
+                runtime.end_frame(session, xr::EnvironmentBlendMode::ADDITIVE, &[], &[]),
                 Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED)
             );
-            assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[], &[]), Ok(()));
         });
     }
 
@@ -2153,7 +2200,7 @@ mod tests {
             draw_into(runtime, right);
             let views = [whole_image_of(left), whole_image_of(right)];
 
-            assert_eq!(runtime.end_frame(session, OPAQUE, &views), Ok(()));
+            assert_eq!(runtime.end_frame(session, OPAQUE, &views, &[]), Ok(()));
         });
     }
 
@@ -2166,14 +2213,14 @@ mod tests {
             runtime.begin_frame(session).unwrap();
 
             assert_eq!(
-                runtime.end_frame(session, OPAQUE, &[whole_image_of(swapchain)]),
+                runtime.end_frame(session, OPAQUE, &[whole_image_of(swapchain)], &[]),
                 Err(xr::Result::ERROR_LAYER_INVALID)
             );
             assert_eq!(
-                runtime.end_frame(session, OPAQUE, &[whole_image_of(NO_SUCH_HANDLE)]),
+                runtime.end_frame(session, OPAQUE, &[whole_image_of(NO_SUCH_HANDLE)], &[]),
                 Err(xr::Result::ERROR_HANDLE_INVALID)
             );
-            assert_eq!(runtime.end_frame(session, OPAQUE, &[]), Ok(()));
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[], &[]), Ok(()));
         });
     }
 
@@ -2204,9 +2251,125 @@ mod tests {
             let views = [whole_image_of(swapchain); 3];
 
             assert_eq!(
-                runtime.end_frame(session, OPAQUE, &views),
+                runtime.end_frame(session, OPAQUE, &views, &[]),
                 Err(xr::Result::ERROR_LAYER_LIMIT_EXCEEDED)
             );
+        });
+    }
+
+    fn sign_in(space: u64, swapchain: u64, z: f32) -> ExtraLayer {
+        let mut pose = NO_OFFSET;
+        pose.position.z = z;
+        ExtraLayer {
+            view: whole_image_of(swapchain),
+            alpha: LayerAlpha::Straight,
+            place: ExtraPlace::Quad {
+                space,
+                pose,
+                width: 1.0,
+                height: 0.5,
+                seen_by: SeenBy::BothEyes,
+            },
+        }
+    }
+
+    fn where_the_head_sees(layer: &FrameLayer) -> Position {
+        let LayerPlace::Quad {
+            seen_from_the_head, ..
+        } = layer.place
+        else {
+            panic!("expected a quad");
+        };
+        seen_from_the_head.position
+    }
+
+    #[test]
+    fn a_quad_layer_is_sent_as_the_head_sees_it() {
+        let mut head = Pose::IDENTITY;
+        head.position.x = 1.0;
+        with_the_head_at(Some(head), |runtime| {
+            let (_, session) = begin_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            let room = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            let face = runtime
+                .create_reference_space(session, VIEW, NO_OFFSET)
+                .unwrap();
+            runtime.wait_frame(session, START).unwrap();
+            runtime.begin_frame(session).unwrap();
+            draw_into(runtime, swapchain);
+            let extra = [
+                sign_in(room, swapchain, -2.0),
+                sign_in(face, swapchain, -3.0),
+            ];
+
+            let instance = runtime.only_instance().unwrap();
+            let frame = instance.frame_for_the_server(&[], &extra).unwrap();
+
+            assert_eq!(frame.layers.len(), 2);
+            let in_the_room = where_the_head_sees(&frame.layers[0]);
+            let on_the_face = where_the_head_sees(&frame.layers[1]);
+            assert_eq!((in_the_room.x, in_the_room.z), (-1.0, -2.0));
+            assert_eq!((on_the_face.x, on_the_face.z), (0.0, -3.0));
+            assert_eq!(frame.layers[0].alpha, LayerAlpha::Straight);
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[], &extra), Ok(()));
+        });
+    }
+
+    #[test]
+    fn a_quad_layer_is_left_out_while_the_head_is_not_tracked() {
+        with_the_head_at(None, |runtime| {
+            let (_, session) = begin_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            let room = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            draw_into(runtime, swapchain);
+            let second_picture = ExtraLayer {
+                view: whole_image_of(swapchain),
+                alpha: LayerAlpha::Premultiplied,
+                place: ExtraPlace::WholeEye(Eye::Left),
+            };
+            let extra = [sign_in(room, swapchain, -2.0), second_picture];
+
+            let instance = runtime.only_instance().unwrap();
+            let frame = instance.frame_for_the_server(&[], &extra).unwrap();
+
+            assert_eq!(frame.layers.len(), 1);
+            assert_eq!(frame.layers[0].place, LayerPlace::WholeEye(Eye::Left));
+        });
+    }
+
+    #[test]
+    fn a_bad_extra_layer_is_refused() {
+        with_a_server(|runtime| {
+            let (_, session) = begin_session(runtime);
+            let swapchain = runtime.create_swapchain(session, &EYE_SIZED).unwrap();
+            let room = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            runtime.wait_frame(session, START).unwrap();
+            runtime.begin_frame(session).unwrap();
+            draw_into(runtime, swapchain);
+            let good = sign_in(room, swapchain, -2.0);
+            let no_space = sign_in(NO_SUCH_HANDLE, swapchain, -2.0);
+            let no_swapchain = sign_in(room, NO_SUCH_HANDLE, -2.0);
+            let too_many = [good; MOST_EXTRA_LAYERS + 1];
+
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE, &[], &[no_space]),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE, &[], &[no_swapchain]),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.end_frame(session, OPAQUE, &[], &too_many),
+                Err(xr::Result::ERROR_LAYER_LIMIT_EXCEEDED)
+            );
+            assert_eq!(runtime.end_frame(session, OPAQUE, &[], &[good]), Ok(()));
         });
     }
 

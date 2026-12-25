@@ -17,6 +17,22 @@ pub fn from_common(pose: Pose) -> xr::Posef {
     }
 }
 
+pub fn to_common(pose: xr::Posef) -> Pose {
+    Pose {
+        position: yume_common::Position {
+            x: pose.position.x,
+            y: pose.position.y,
+            z: pose.position.z,
+        },
+        rotation: yume_common::Rotation {
+            x: pose.orientation.x,
+            y: pose.orientation.y,
+            z: pose.orientation.z,
+            w: pose.orientation.w,
+        },
+    }
+}
+
 pub fn combine(parent: xr::Posef, child: xr::Posef) -> xr::Posef {
     let moved = rotate(parent.orientation, child.position);
     xr::Posef {

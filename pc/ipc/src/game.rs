@@ -1,8 +1,9 @@
 use std::os::fd::OwnedFd;
-use yume_common::{ControllerState, Pose, TrackerPoses};
+use yume_common::{ControllerState, Eye, Pose, TrackerPoses};
 
 pub const MOST_IMAGES_IN_A_SWAPCHAIN: usize = 8;
 pub const MOST_VIEWS_IN_A_FRAME: usize = 2;
+pub const MOST_EXTRA_LAYERS: usize = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -82,10 +83,42 @@ pub struct FrameView {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerAlpha {
+    Opaque,
+    Premultiplied,
+    Straight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenBy {
+    BothEyes,
+    OneEye(Eye),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LayerPlace {
+    WholeEye(Eye),
+    Quad {
+        seen_from_the_head: Pose,
+        width: f32,
+        height: f32,
+        seen_by: SeenBy,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameLayer {
+    pub view: FrameView,
+    pub alpha: LayerAlpha,
+    pub place: LayerPlace,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameFrame {
     pub head: Option<Pose>,
     pub views: Vec<FrameView>,
+    pub layers: Vec<FrameLayer>,
 }
 
 #[derive(Debug)]

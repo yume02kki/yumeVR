@@ -10,8 +10,9 @@ mod wire;
 
 pub use client::{DEFAULT_ANSWER_WAIT, IpcClient};
 pub use game::{
-    Buzz, FrameView, GameEvent, GameFrame, Hand, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME,
-    Side, SwapchainInfo, Tracking,
+    Buzz, FrameLayer, FrameView, GameEvent, GameFrame, Hand, LayerAlpha, LayerPlace,
+    MOST_EXTRA_LAYERS, MOST_IMAGES_IN_A_SWAPCHAIN, MOST_VIEWS_IN_A_FRAME, SeenBy, Side,
+    SwapchainInfo, Tracking,
 };
 pub use ipc_error::IpcError;
 pub use server::IpcServer;

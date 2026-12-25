@@ -1,7 +1,8 @@
+use crate::game_layers::{layers_for_each_eye, source_view};
 use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use yume_common::Pose;
 use yume_compositor::{
-    Compositor, CompositorError, OverlayQuad, SourceImages, SourceView, SwapchainKey,
+    Compositor, CompositorError, DrawnOnTop, OverlayQuad, SourceImages, SourceView, SwapchainKey,
 };
 use yume_ipc::{GameEvent, GameFrame};
 use yume_video::Picture;
@@ -77,7 +78,7 @@ impl Games {
                 }
             }
             GameEvent::FrameEnded { game, frame } => {
-                if frame.views.is_empty() {
+                if frame.views.is_empty() && frame.layers.is_empty() {
                     self.stop_showing(game);
                 } else {
                     self.newest = Some(NewestFrame { game, frame });
@@ -112,20 +113,26 @@ impl Games {
         };
         let mut views = Vec::new();
         for view in &newest.frame.views {
-            views.push(SourceView {
-                swapchain: SwapchainKey {
-                    game: newest.game,
-                    handle: view.swapchain,
-                },
-                image: view.image,
-                layer: view.layer,
-                x: view.x,
-                y: view.y,
-                width: view.width,
-                height: view.height,
-            });
+            views.push(source_view(newest.game, view));
         }
         views
+    }
+
+    fn drawn_on_top(&self, menu: &[Vec<OverlayQuad>]) -> Vec<DrawnOnTop> {
+        let mut layers = [Vec::new(), Vec::new()];
+        if let Some(newest) = &self.newest {
+            layers = layers_for_each_eye(newest.game, &newest.frame.layers);
+        }
+        let nothing_to_draw = menu.is_empty() && layers.iter().all(Vec::is_empty);
+        if nothing_to_draw {
+            return Vec::new();
+        }
+        let mut eyes = Vec::new();
+        for (eye, layers) in layers.into_iter().enumerate() {
+            let menu = menu.get(eye).cloned().unwrap_or_default();
+            eyes.push(DrawnOnTop { layers, menu });
+        }
+        eyes
     }
 
     pub fn picture(&mut self, overlay: &[Vec<OverlayQuad>]) -> Option<GamePicture> {
@@ -133,6 +140,8 @@ impl Games {
             return None;
         }
         let views = self.newest_views();
+        let on_top = self.drawn_on_top(overlay);
+        let overlay = &on_top;
         let compositor = self.compositor.as_mut()?;
         let merged = if self.merges_for_the_encoder {
             match compositor.merge_for_the_encoder(&views, overlay) {
@@ -172,12 +181,13 @@ impl Games {
         let Some(newest) = &self.newest else {
             return;
         };
-        let uses_it = newest
-            .frame
-            .views
+        let frame = &newest.frame;
+        let is_a_view = frame.views.iter().any(|view| view.swapchain == handle);
+        let is_a_layer = frame
+            .layers
             .iter()
-            .any(|view| view.swapchain == handle);
-        if newest.game == game && uses_it {
+            .any(|layer| layer.view.swapchain == handle);
+        if newest.game == game && (is_a_view || is_a_layer) {
             self.newest = None;
         }
     }
@@ -213,6 +223,7 @@ mod tests {
             frame: GameFrame {
                 head: None,
                 views: vec![view],
+                layers: Vec::new(),
             },
         }
     }
@@ -265,6 +276,50 @@ mod tests {
         assert_eq!(newest_game(&games), None);
     }
 
+    fn frame_with_only_a_layer(game: u64, swapchain: u64) -> GameEvent {
+        let GameEvent::FrameEnded { mut frame, .. } = frame_from(game, swapchain) else {
+            panic!("expected a frame");
+        };
+        let view = frame.views.remove(0);
+        frame.layers.push(yume_ipc::FrameLayer {
+            view,
+            alpha: yume_ipc::LayerAlpha::Opaque,
+            place: yume_ipc::LayerPlace::WholeEye(yume_common::Eye::Left),
+        });
+        GameEvent::FrameEnded { game, frame }
+    }
+
+    #[test]
+    fn a_frame_with_only_extra_layers_is_still_shown() {
+        let mut games = Games::new(None);
+
+        games.handle(frame_with_only_a_layer(1, 7));
+
+        assert_eq!(newest_game(&games), Some(1));
+        let on_top = games.drawn_on_top(&[]);
+        assert_eq!(on_top.len(), 2);
+        assert_eq!(on_top[0].layers.len(), 1);
+        assert!(on_top[1].layers.is_empty());
+    }
+
+    #[test]
+    fn a_frame_is_dropped_when_the_swapchain_of_a_layer_is_destroyed() {
+        let mut games = Games::new(None);
+        games.handle(frame_with_only_a_layer(1, 7));
+
+        games.handle(GameEvent::SwapchainDestroyed { game: 1, handle: 7 });
+
+        assert_eq!(newest_game(&games), None);
+    }
+
+    #[test]
+    fn nothing_is_drawn_on_top_without_layers_or_a_menu() {
+        let mut games = Games::new(None);
+        games.handle(frame_from(1, 7));
+
+        assert!(games.drawn_on_top(&[]).is_empty());
+    }
+
     #[test]
     fn a_frame_without_views_stops_showing_that_game() {
         let mut games = Games::new(None);
@@ -275,6 +330,7 @@ mod tests {
             frame: GameFrame {
                 head: None,
                 views: Vec::new(),
+                layers: Vec::new(),
             },
         });
 

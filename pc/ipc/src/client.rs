@@ -67,6 +67,9 @@ impl IpcClient {
     }
 
     pub fn end_frame(&mut self, frame: GameFrame) -> Result<(), IpcError> {
+        for layer in &frame.layers {
+            self.send(&Request::LayerAdded(*layer), &[])?;
+        }
         self.send(&Request::FrameEnded(frame), &[])
     }
 

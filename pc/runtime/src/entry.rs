@@ -11,7 +11,7 @@ use crate::runtime::{
     MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, OLDEST_API_VERSION, REFERENCE_SPACES, REFRESH_RATES,
     RUNTIME_NAME, RUNTIME_VERSION, Runtime, SYSTEM_NAME, Synced,
 };
-use crate::swapchains::{FORMATS, LayerView, SwapchainRequest};
+use crate::swapchains::{ExtraLayer, ExtraPlace, FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
 use crate::vulkan_setup;
 use ash::vk;
@@ -24,7 +24,8 @@ use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use yume_ipc::default_socket_path;
+use yume_common::Eye;
+use yume_ipc::{LayerAlpha, SeenBy, default_socket_path};
 
 const LOADER_INTERFACE_VERSION: u32 = 1;
 const VULKAN_SUCCESS: i32 = 0;
@@ -1335,43 +1336,110 @@ unsafe extern "system" fn end_frame(
         return xr::Result::ERROR_VALIDATION_FAILURE;
     };
     let blend_mode = end_info.environment_blend_mode;
-    let views = unsafe { projection_views(end_info) };
-    result_of(runtime().end_frame(session.into_raw(), blend_mode, &views))
+    let layers = unsafe { layers_of(end_info) };
+    let session = session.into_raw();
+    result_of(runtime().end_frame(session, blend_mode, &layers.views, &layers.extra))
 }
 
-unsafe fn projection_views(end_info: &xr::FrameEndInfo) -> Vec<LayerView> {
-    let mut views = Vec::new();
+struct Layers {
+    views: Vec<LayerView>,
+    extra: Vec<ExtraLayer>,
+}
+
+fn view_of(sub_image: &xr::SwapchainSubImage) -> LayerView {
+    let rect = sub_image.image_rect;
+    LayerView {
+        swapchain: sub_image.swapchain.into_raw(),
+        layer: sub_image.image_array_index,
+        x: rect.offset.x,
+        y: rect.offset.y,
+        width: rect.extent.width,
+        height: rect.extent.height,
+    }
+}
+
+fn alpha_of(flags: xr::CompositionLayerFlags) -> LayerAlpha {
+    if !flags.contains(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA) {
+        return LayerAlpha::Opaque;
+    }
+    if flags.contains(xr::CompositionLayerFlags::UNPREMULTIPLIED_ALPHA) {
+        return LayerAlpha::Straight;
+    }
+    LayerAlpha::Premultiplied
+}
+
+fn eyes_seeing(visibility: xr::EyeVisibility) -> SeenBy {
+    if visibility == xr::EyeVisibility::LEFT {
+        return SeenBy::OneEye(Eye::Left);
+    }
+    if visibility == xr::EyeVisibility::RIGHT {
+        return SeenBy::OneEye(Eye::Right);
+    }
+    SeenBy::BothEyes
+}
+
+fn quad_layer(quad: &xr::CompositionLayerQuad) -> ExtraLayer {
+    ExtraLayer {
+        view: view_of(&quad.sub_image),
+        alpha: alpha_of(quad.layer_flags),
+        place: ExtraPlace::Quad {
+            space: quad.space.into_raw(),
+            pose: quad.pose,
+            width: quad.size.width,
+            height: quad.size.height,
+            seen_by: eyes_seeing(quad.eye_visibility),
+        },
+    }
+}
+
+unsafe fn eye_views<'a>(
+    projection: &xr::CompositionLayerProjection,
+) -> &'a [xr::CompositionLayerProjectionView] {
+    if projection.views.is_null() {
+        return &[];
+    }
+    let view_count = projection.view_count as usize;
+    unsafe { std::slice::from_raw_parts(projection.views, view_count) }
+}
+
+unsafe fn layers_of(end_info: &xr::FrameEndInfo) -> Layers {
+    let mut found = Layers {
+        views: Vec::new(),
+        extra: Vec::new(),
+    };
     if end_info.layers.is_null() {
-        return views;
+        return found;
     }
     let layer_count = end_info.layer_count as usize;
     let layers = unsafe { std::slice::from_raw_parts(end_info.layers, layer_count) };
-    for layer in layers {
+    for (index, layer) in layers.iter().enumerate() {
         let Some(header) = (unsafe { layer.as_ref() }) else {
             continue;
         };
+        if header.ty == xr::StructureType::COMPOSITION_LAYER_QUAD {
+            let quad = unsafe { &*layer.cast::<xr::CompositionLayerQuad>() };
+            found.extra.push(quad_layer(quad));
+        }
         if header.ty != xr::StructureType::COMPOSITION_LAYER_PROJECTION {
             continue;
         }
         let projection = unsafe { &*layer.cast::<xr::CompositionLayerProjection>() };
-        if projection.views.is_null() {
+        let eye_views = unsafe { eye_views(projection) };
+        if index == 0 {
+            for eye_view in eye_views {
+                found.views.push(view_of(&eye_view.sub_image));
+            }
             continue;
         }
-        let view_count = projection.view_count as usize;
-        let eye_views = unsafe { std::slice::from_raw_parts(projection.views, view_count) };
-        for eye_view in eye_views {
-            let rect = eye_view.sub_image.image_rect;
-            views.push(LayerView {
-                swapchain: eye_view.sub_image.swapchain.into_raw(),
-                layer: eye_view.sub_image.image_array_index,
-                x: rect.offset.x,
-                y: rect.offset.y,
-                width: rect.extent.width,
-                height: rect.extent.height,
+        for (eye_view, eye) in eye_views.iter().zip([Eye::Left, Eye::Right]) {
+            found.extra.push(ExtraLayer {
+                view: view_of(&eye_view.sub_image),
+                alpha: alpha_of(projection.layer_flags),
+                place: ExtraPlace::WholeEye(eye),
             });
         }
     }
-    views
+    found
 }
 
 unsafe extern "system" fn enumerate_swapchain_formats(
@@ -1820,6 +1888,107 @@ mod tests {
         old_loader.max_api_version = xr::Version::new(1, 0, 4095);
 
         assert!(loader_speaks_our_version(&old_loader));
+    }
+
+    fn sub_image_of(swapchain: u64) -> xr::SwapchainSubImage {
+        xr::SwapchainSubImage {
+            swapchain: xr::Swapchain::from_raw(swapchain),
+            image_rect: xr::Rect2Di {
+                offset: xr::Offset2Di { x: 0, y: 0 },
+                extent: xr::Extent2Di {
+                    width: 64,
+                    height: 32,
+                },
+            },
+            image_array_index: 0,
+        }
+    }
+
+    fn eye_view_of(swapchain: u64) -> xr::CompositionLayerProjectionView {
+        xr::CompositionLayerProjectionView {
+            ty: xr::StructureType::COMPOSITION_LAYER_PROJECTION_VIEW,
+            next: null(),
+            pose: xr::Posef::IDENTITY,
+            fov: xr::Fovf {
+                angle_left: -1.0,
+                angle_right: 1.0,
+                angle_up: 1.0,
+                angle_down: -1.0,
+            },
+            sub_image: sub_image_of(swapchain),
+        }
+    }
+
+    fn projection_of(
+        eye_views: &[xr::CompositionLayerProjectionView],
+        layer_flags: xr::CompositionLayerFlags,
+    ) -> xr::CompositionLayerProjection {
+        xr::CompositionLayerProjection {
+            ty: xr::StructureType::COMPOSITION_LAYER_PROJECTION,
+            next: null(),
+            layer_flags,
+            space: xr::Space::from_raw(1),
+            view_count: eye_views.len() as u32,
+            views: eye_views.as_ptr(),
+        }
+    }
+
+    #[test]
+    fn the_first_picture_is_the_base_and_the_rest_are_extra_layers() {
+        let see_through = xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA;
+        let straight = see_through | xr::CompositionLayerFlags::UNPREMULTIPLIED_ALPHA;
+        let world_views = [eye_view_of(11), eye_view_of(12)];
+        let hud_views = [eye_view_of(21), eye_view_of(22)];
+        let world = projection_of(&world_views, xr::CompositionLayerFlags::EMPTY);
+        let hud = projection_of(&hud_views, see_through);
+        let sign = xr::CompositionLayerQuad {
+            ty: xr::StructureType::COMPOSITION_LAYER_QUAD,
+            next: null(),
+            layer_flags: straight,
+            space: xr::Space::from_raw(5),
+            eye_visibility: xr::EyeVisibility::RIGHT,
+            sub_image: sub_image_of(31),
+            pose: xr::Posef::IDENTITY,
+            size: xr::Extent2Df {
+                width: 2.0,
+                height: 1.0,
+            },
+        };
+        let layers = [
+            (&raw const world).cast::<xr::CompositionLayerBaseHeader>(),
+            (&raw const hud).cast::<xr::CompositionLayerBaseHeader>(),
+            (&raw const sign).cast::<xr::CompositionLayerBaseHeader>(),
+        ];
+        let end_info = xr::FrameEndInfo {
+            ty: xr::StructureType::FRAME_END_INFO,
+            next: null(),
+            display_time: xr::Time::from_nanos(0),
+            environment_blend_mode: xr::EnvironmentBlendMode::OPAQUE,
+            layer_count: 3,
+            layers: layers.as_ptr(),
+        };
+
+        let found = unsafe { layers_of(&end_info) };
+
+        assert_eq!(found.views.len(), 2);
+        assert_eq!(found.views[1].swapchain, 12);
+        assert_eq!(found.extra.len(), 3);
+        assert_eq!(found.extra[0].view.swapchain, 21);
+        assert_eq!(found.extra[0].place, ExtraPlace::WholeEye(Eye::Left));
+        assert_eq!(found.extra[1].place, ExtraPlace::WholeEye(Eye::Right));
+        assert_eq!(found.extra[1].alpha, LayerAlpha::Premultiplied);
+        assert_eq!(found.extra[2].alpha, LayerAlpha::Straight);
+        let ExtraPlace::Quad {
+            space,
+            width,
+            seen_by,
+            ..
+        } = found.extra[2].place
+        else {
+            panic!("expected a quad");
+        };
+        assert_eq!((space, width), (5, 2.0));
+        assert_eq!(seen_by, SeenBy::OneEye(Eye::Right));
     }
 
     #[test]

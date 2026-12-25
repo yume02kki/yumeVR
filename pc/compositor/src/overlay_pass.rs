@@ -1,14 +1,15 @@
-//! Every Vulkan object here is created on the compositor's device and destroyed by `destroy`,
-//! which the compositor calls before it destroys the device. The frame it draws into is the
+//! Every Vulkan object here is created on the compositor's device and destroyed by `destroy` or
+//! `destroy_source_sets`, which the compositor calls before it destroys the device or the images. The frame it draws into is the
 //! compositor's own and outlives this pass. Picture bytes are checked against the picture's size
 //! before they are copied into mapped memory.
 
-use crate::compositor::CompositorError;
+use crate::compositor::{CompositorError, SourceView};
 use crate::layout::Area;
 use ash::vk;
 
 const VERTEX_SHADER: &[u8] = include_bytes!("../shaders/overlay_vert.spv");
 const FRAGMENT_SHADER: &[u8] = include_bytes!("../shaders/overlay_frag.spv");
+const LAYER_SHADER: &[u8] = include_bytes!("../shaders/layer_frag.spv");
 const FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const NUMBERS_IN_A_QUAD: usize = 24;
 const QUAD_BYTES: u32 = NUMBERS_IN_A_QUAD as u32 * 4;
@@ -26,6 +27,76 @@ pub struct OverlayQuad {
     pub picture_from_quad: [f32; 16],
     pub dot: [f32; 4],
     pub color: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerBlend {
+    Opaque,
+    Premultiplied,
+    Straight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameLayer {
+    pub source: SourceView,
+    pub picture_from_quad: [f32; 16],
+    pub blend: LayerBlend,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DrawnOnTop {
+    pub layers: Vec<GameLayer>,
+    pub menu: Vec<OverlayQuad>,
+}
+
+pub(crate) struct LayerDraw {
+    pub set: vk::DescriptorSet,
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) struct EyeDraw<'a> {
+    pub area: Area,
+    pub layers: Vec<LayerDraw>,
+    pub menu: &'a [OverlayQuad],
+}
+
+pub(crate) struct SourceSets {
+    pub pool: vk::DescriptorPool,
+    pub views: Vec<vk::ImageView>,
+    pub sets: Vec<vk::DescriptorSet>,
+}
+
+impl SourceSets {
+    pub const NONE: SourceSets = SourceSets {
+        pool: vk::DescriptorPool::null(),
+        views: Vec::new(),
+        sets: Vec::new(),
+    };
+}
+
+pub(crate) fn destroy_source_sets(device: &ash::Device, sets: &SourceSets) {
+    unsafe {
+        device.destroy_descriptor_pool(sets.pool, None);
+        for view in &sets.views {
+            device.destroy_image_view(*view, None);
+        }
+    }
+}
+
+pub(crate) fn layer_bytes(layer: &GameLayer, image_width: u32, image_height: u32) -> Vec<u8> {
+    let view = layer.source;
+    let part = [
+        view.x as f32 / image_width as f32,
+        view.y as f32 / image_height as f32,
+        (view.x + view.width) as f32 / image_width as f32,
+        (view.y + view.height) as f32 / image_height as f32,
+    ];
+    let blend = match layer.blend {
+        LayerBlend::Opaque => [0.0, 0.0, 0.0, 0.0],
+        LayerBlend::Premultiplied => [1.0, 0.0, 0.0, 0.0],
+        LayerBlend::Straight => [1.0, 1.0, 0.0, 0.0],
+    };
+    number_bytes(&layer.picture_from_quad, &part, &blend)
 }
 
 struct Picture {
@@ -51,6 +122,7 @@ pub(crate) struct OverlayPass {
     set: vk::DescriptorSet,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    layer_pipeline: vk::Pipeline,
     picture: Option<Picture>,
     picture_waits_to_be_copied: bool,
 }
@@ -91,6 +163,7 @@ impl OverlayPass {
             set: vk::DescriptorSet::null(),
             pipeline_layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
+            layer_pipeline: vk::Pipeline::null(),
             picture: None,
             picture_waits_to_be_copied: false,
         };
@@ -203,20 +276,96 @@ impl OverlayPass {
             .set_layouts(&layouts)
             .push_constant_ranges(&numbers);
         self.pipeline_layout = unsafe { device.create_pipeline_layout(&layout_info, None) }?;
+        let color_times_alpha = vk::BlendFactor::SRC_ALPHA;
+        let color_as_it_is = vk::BlendFactor::ONE;
+        self.pipeline = self.pipeline_with(device, FRAGMENT_SHADER, color_times_alpha)?;
+        self.layer_pipeline = self.pipeline_with(device, LAYER_SHADER, color_as_it_is)?;
+        Ok(())
+    }
+
+    fn pipeline_with(
+        &self,
+        device: &ash::Device,
+        fragment_shader: &[u8],
+        color_factor: vk::BlendFactor,
+    ) -> Result<vk::Pipeline, CompositorError> {
         let vertex = create_shader(device, VERTEX_SHADER)?;
-        let fragment = match create_shader(device, FRAGMENT_SHADER) {
+        let fragment = match create_shader(device, fragment_shader) {
             Ok(fragment) => fragment,
             Err(error) => {
                 unsafe { device.destroy_shader_module(vertex, None) };
                 return Err(error);
             }
         };
-        let built = self.build_pipeline(device, vertex, fragment);
+        let built = self.build_pipeline(device, vertex, fragment, color_factor);
         unsafe {
             device.destroy_shader_module(vertex, None);
             device.destroy_shader_module(fragment, None);
         }
-        self.pipeline = built?;
+        built
+    }
+
+    pub fn source_sets(
+        &self,
+        device: &ash::Device,
+        images: &[vk::Image],
+        format: vk::Format,
+        layers: u32,
+    ) -> Result<SourceSets, CompositorError> {
+        let count = images.len() as u32 * layers;
+        let sizes = [vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(count)];
+        let pool_info = vk::DescriptorPoolCreateInfo::default()
+            .max_sets(count)
+            .pool_sizes(&sizes);
+        let mut made = SourceSets::NONE;
+        made.pool = unsafe { device.create_descriptor_pool(&pool_info, None) }?;
+        let filled = self.fill_source_sets(device, &mut made, images, format, layers);
+        if let Err(error) = filled {
+            destroy_source_sets(device, &made);
+            return Err(error);
+        }
+        Ok(made)
+    }
+
+    fn fill_source_sets(
+        &self,
+        device: &ash::Device,
+        made: &mut SourceSets,
+        images: &[vk::Image],
+        format: vk::Format,
+        layers: u32,
+    ) -> Result<(), CompositorError> {
+        for image in images {
+            for layer in 0..layers {
+                let mut one_layer = WHOLE_PICTURE;
+                one_layer.base_array_layer = layer;
+                let view_info = vk::ImageViewCreateInfo::default()
+                    .image(*image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(format)
+                    .subresource_range(one_layer);
+                let view = unsafe { device.create_image_view(&view_info, None) }?;
+                made.views.push(view);
+                let layouts = [self.set_layout];
+                let set_info = vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(made.pool)
+                    .set_layouts(&layouts);
+                let set = unsafe { device.allocate_descriptor_sets(&set_info) }?[0];
+                made.sets.push(set);
+                let shown = [vk::DescriptorImageInfo::default()
+                    .sampler(self.sampler)
+                    .image_view(view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                let write = vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&shown);
+                unsafe { device.update_descriptor_sets(&[write], &[]) };
+            }
+        }
         Ok(())
     }
 
@@ -225,6 +374,7 @@ impl OverlayPass {
         device: &ash::Device,
         vertex: vk::ShaderModule,
         fragment: vk::ShaderModule,
+        color_factor: vk::BlendFactor,
     ) -> Result<vk::Pipeline, CompositorError> {
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
@@ -250,7 +400,7 @@ impl OverlayPass {
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let see_through = [vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .src_color_blend_factor(color_factor)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -279,10 +429,6 @@ impl OverlayPass {
             Ok(pipelines) => Ok(pipelines[0]),
             Err((_, error)) => Err(CompositorError::from(error)),
         }
-    }
-
-    pub fn has_a_picture(&self) -> bool {
-        self.picture.is_some()
     }
 
     pub fn set_picture(
@@ -462,13 +608,9 @@ impl OverlayPass {
     }
 
     /// The commands must be recording, outside a render pass, with the frame ready to be copied
-    /// into. `copy_new_picture` must have run since the last `set_picture`.
-    pub unsafe fn draw(
-        &self,
-        device: &ash::Device,
-        commands: vk::CommandBuffer,
-        eyes: &[(Area, &[OverlayQuad])],
-    ) {
+    /// into and every layer's image ready to be read by a shader. `copy_new_picture` must have
+    /// run since the last `set_picture`.
+    pub unsafe fn draw(&self, device: &ash::Device, commands: vk::CommandBuffer, eyes: &[EyeDraw]) {
         let whole_frame = vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent: vk::Extent2D {
@@ -480,36 +622,68 @@ impl OverlayPass {
             .render_pass(self.render_pass)
             .framebuffer(self.framebuffer)
             .render_area(whole_frame);
-        let graphics = vk::PipelineBindPoint::GRAPHICS;
-        let both_shaders = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
         unsafe {
             device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
-            device.cmd_bind_pipeline(commands, graphics, self.pipeline);
-            let sets = [self.set];
-            device.cmd_bind_descriptor_sets(
-                commands,
-                graphics,
-                self.pipeline_layout,
-                0,
-                &sets,
-                &[],
-            );
-            for (area, quads) in eyes {
-                device.cmd_set_viewport(commands, 0, &[viewport(*area)]);
-                device.cmd_set_scissor(commands, 0, &[scissor(*area)]);
-                for quad in *quads {
-                    let bytes = quad_bytes(quad);
-                    device.cmd_push_constants(
-                        commands,
-                        self.pipeline_layout,
-                        both_shaders,
-                        0,
-                        &bytes,
-                    );
-                    device.cmd_draw(commands, CORNERS_DRAWN, 1, 0, 0);
-                }
+            for eye in eyes {
+                device.cmd_set_viewport(commands, 0, &[viewport(eye.area)]);
+                device.cmd_set_scissor(commands, 0, &[scissor(eye.area)]);
+                self.draw_layers(device, commands, &eye.layers);
+                self.draw_menu(device, commands, eye.menu);
             }
             device.cmd_end_render_pass(commands);
+        }
+    }
+
+    unsafe fn draw_layers(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        layers: &[LayerDraw],
+    ) {
+        if layers.is_empty() {
+            return;
+        }
+        let graphics = vk::PipelineBindPoint::GRAPHICS;
+        unsafe {
+            device.cmd_bind_pipeline(commands, graphics, self.layer_pipeline);
+            for layer in layers {
+                self.draw_one(device, commands, layer.set, &layer.bytes);
+            }
+        }
+    }
+
+    unsafe fn draw_menu(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        menu: &[OverlayQuad],
+    ) {
+        if menu.is_empty() || self.picture.is_none() {
+            return;
+        }
+        let graphics = vk::PipelineBindPoint::GRAPHICS;
+        unsafe {
+            device.cmd_bind_pipeline(commands, graphics, self.pipeline);
+            for quad in menu {
+                self.draw_one(device, commands, self.set, &quad_bytes(quad));
+            }
+        }
+    }
+
+    unsafe fn draw_one(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        set: vk::DescriptorSet,
+        bytes: &[u8],
+    ) {
+        let graphics = vk::PipelineBindPoint::GRAPHICS;
+        let both_shaders = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
+        let layout = self.pipeline_layout;
+        unsafe {
+            device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[set], &[]);
+            device.cmd_push_constants(commands, layout, both_shaders, 0, bytes);
+            device.cmd_draw(commands, CORNERS_DRAWN, 1, 0, 0);
         }
     }
 
@@ -519,6 +693,7 @@ impl OverlayPass {
         }
         unsafe {
             device.destroy_pipeline(self.pipeline, None);
+            device.destroy_pipeline(self.layer_pipeline, None);
             device.destroy_pipeline_layout(self.pipeline_layout, None);
             device.destroy_descriptor_pool(self.pool, None);
             device.destroy_descriptor_set_layout(self.set_layout, None);
@@ -602,12 +777,12 @@ fn scissor(area: Area) -> vk::Rect2D {
 }
 
 fn quad_bytes(quad: &OverlayQuad) -> Vec<u8> {
+    number_bytes(&quad.picture_from_quad, &quad.dot, &quad.color)
+}
+
+fn number_bytes(matrix: &[f32; 16], first: &[f32; 4], second: &[f32; 4]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(QUAD_BYTES as usize);
-    let numbers = quad
-        .picture_from_quad
-        .iter()
-        .chain(&quad.dot)
-        .chain(&quad.color);
+    let numbers = matrix.iter().chain(first).chain(second);
     for number in numbers {
         bytes.extend_from_slice(&number.to_ne_bytes());
     }
@@ -620,10 +795,37 @@ mod tests {
 
     #[test]
     fn the_shaders_are_whole_words_and_start_with_the_spirv_number() {
-        for shader in [VERTEX_SHADER, FRAGMENT_SHADER] {
+        for shader in [VERTEX_SHADER, FRAGMENT_SHADER, LAYER_SHADER] {
             assert_eq!(shader.len() % 4, 0);
             assert_eq!(shader_words(shader)[0], 0x0723_0203);
         }
+    }
+
+    #[test]
+    fn a_layer_tells_the_shader_which_part_of_the_image_to_show_and_how_to_blend() {
+        let layer = GameLayer {
+            source: SourceView {
+                swapchain: crate::SwapchainKey { game: 1, handle: 2 },
+                image: 0,
+                layer: 0,
+                x: 50,
+                y: 0,
+                width: 50,
+                height: 25,
+            },
+            picture_from_quad: [0.0; 16],
+            blend: LayerBlend::Straight,
+        };
+
+        let bytes = layer_bytes(&layer, 100, 50);
+
+        assert_eq!(bytes.len(), QUAD_BYTES as usize);
+        assert_eq!(bytes[64..68], 0.5f32.to_ne_bytes());
+        assert_eq!(bytes[68..72], 0.0f32.to_ne_bytes());
+        assert_eq!(bytes[72..76], 1.0f32.to_ne_bytes());
+        assert_eq!(bytes[76..80], 0.5f32.to_ne_bytes());
+        assert_eq!(bytes[80..84], 1.0f32.to_ne_bytes());
+        assert_eq!(bytes[84..88], 1.0f32.to_ne_bytes());
     }
 
     #[test]

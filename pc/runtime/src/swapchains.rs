@@ -1,6 +1,8 @@
 use crate::runtime::{MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH};
 use openxr_sys as xr;
 use std::collections::VecDeque;
+use yume_common::Eye;
+use yume_ipc::{LayerAlpha, SeenBy};
 
 pub const IMAGE_COUNT: u32 = 3;
 pub const MOST_LAYERS_IN_AN_IMAGE: u32 = 2;
@@ -27,6 +29,25 @@ pub struct LayerView {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExtraPlace {
+    WholeEye(Eye),
+    Quad {
+        space: u64,
+        pose: xr::Posef,
+        width: f32,
+        height: f32,
+        seen_by: SeenBy,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExtraLayer {
+    pub view: LayerView,
+    pub alpha: LayerAlpha,
+    pub place: ExtraPlace,
 }
 
 pub struct Swapchain {
