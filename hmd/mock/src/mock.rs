@@ -1,26 +1,40 @@
 use crate::movement::{POSES_PER_SECOND, head_pose_at};
 use yume_common::{ControllerState, HmdTime};
 use yume_net::{Connection, NetError};
-use yume_protocol::{Message, PoseMessage};
+use yume_protocol::{Message, PoseMessage, Received};
+use yume_video::{Decoder, Picture, VideoError};
 
 const NANOS_BETWEEN_POSES: u64 = 1_000_000_000 / POSES_PER_SECOND;
 
 pub struct Mock {
     connection: Connection,
+    decoder: Decoder,
     poses_sent: u64,
     first_pose_time: Option<HmdTime>,
+    newest_frame_counter: Option<u32>,
+    newest_picture: Option<Picture>,
+    pictures_shown: u64,
+    broken_frames: u64,
 }
 
 impl Mock {
-    pub fn new(connection: Connection) -> Mock {
-        Mock {
+    pub fn new(connection: Connection) -> Result<Mock, VideoError> {
+        Ok(Mock {
             connection,
+            decoder: Decoder::new()?,
             poses_sent: 0,
             first_pose_time: None,
-        }
+            newest_frame_counter: None,
+            newest_picture: None,
+            pictures_shown: 0,
+            broken_frames: 0,
+        })
     }
 
     pub fn step(&mut self, now: HmdTime) -> Result<(), NetError> {
+        if !self.is_connected(now) {
+            self.newest_frame_counter = None;
+        }
         self.receive_everything(now)?;
         if self.is_time_for_a_pose(now) {
             self.send_next_pose(now)?;
@@ -36,14 +50,50 @@ impl Mock {
         self.poses_sent
     }
 
+    pub fn pictures_shown(&self) -> u64 {
+        self.pictures_shown
+    }
+
+    pub fn broken_frames(&self) -> u64 {
+        self.broken_frames
+    }
+
+    pub fn incomplete_frames(&self) -> u64 {
+        self.connection.incomplete_messages()
+    }
+
+    pub fn newest_picture(&self) -> Option<&Picture> {
+        self.newest_picture.as_ref()
+    }
+
     fn receive_everything(&mut self, now: HmdTime) -> Result<(), NetError> {
         loop {
             match self.connection.poll(now.as_nanos()) {
-                Ok(Some(_)) => {}
+                Ok(Some(received)) => self.handle(received),
                 Ok(None) => return Ok(()),
                 Err(NetError::BadPacket(_)) => {}
                 Err(error) => return Err(error),
             }
+        }
+    }
+
+    fn handle(&mut self, received: Received) {
+        let Message::VideoFrame(frame) = received.message else {
+            return;
+        };
+        if let Some(newest_counter) = self.newest_frame_counter
+            && received.counter <= newest_counter
+        {
+            return;
+        }
+        self.newest_frame_counter = Some(received.counter);
+        match self.decoder.decode(&frame.h264) {
+            Ok(Some(picture)) => {
+                self.newest_picture = Some(picture);
+                self.pictures_shown += 1;
+            }
+            Ok(None) => {}
+            Err(_) => self.broken_frames += 1,
         }
     }
 
@@ -79,15 +129,26 @@ mod tests {
     use super::*;
     use yume_common::Pose;
     use yume_net::FakeNetwork;
+    use yume_protocol::{VideoFrame, split_into_packets};
+    use yume_video::{Encoder, EncoderSettings};
+
+    const WIDTH: usize = 320;
+    const HEIGHT: usize = 240;
+    const FRAMES_BETWEEN_KEYFRAMES: u32 = 30;
+    const CLOSE_ENOUGH: f64 = 4.0;
 
     fn at(nanos: u64) -> HmdTime {
         HmdTime::from_nanos(nanos)
     }
 
-    fn mock_and_pc() -> (Mock, Connection) {
-        let (first, second) = FakeNetwork::new().links();
-        let mock = Mock::new(Connection::new(Box::new(first)));
+    fn mock_and_pc_on(network: &FakeNetwork) -> (Mock, Connection) {
+        let (first, second) = network.links();
+        let mock = Mock::new(Connection::new(Box::new(first))).unwrap();
         (mock, Connection::new(Box::new(second)))
+    }
+
+    fn mock_and_pc() -> (Mock, Connection) {
+        mock_and_pc_on(&FakeNetwork::new())
     }
 
     fn heads_received_by(pc: &mut Connection) -> Vec<Pose> {
@@ -98,6 +159,43 @@ mod tests {
             }
         }
         heads
+    }
+
+    fn new_encoder() -> Encoder {
+        Encoder::new(EncoderSettings {
+            bits_per_second: 2_000_000,
+            frames_per_second: 30.0,
+            frames_between_keyframes: FRAMES_BETWEEN_KEYFRAMES,
+        })
+        .unwrap()
+    }
+
+    fn moving_picture(frame_number: usize) -> Picture {
+        let mut rgb = Vec::new();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let shifted_x = (x + frame_number * 4) % WIDTH;
+                rgb.push((shifted_x * 255 / WIDTH) as u8);
+                rgb.push((y * 255 / HEIGHT) as u8);
+                rgb.push(128);
+            }
+        }
+        Picture::new(WIDTH, HEIGHT, rgb).unwrap()
+    }
+
+    fn video_message(encoder: &mut Encoder, frame_number: usize) -> Message {
+        let encoded = encoder.encode(&moving_picture(frame_number)).unwrap();
+        Message::VideoFrame(VideoFrame {
+            head_pose: Pose::IDENTITY,
+            h264: encoded.h264,
+        })
+    }
+
+    fn difference_from_shown(mock: &Mock, frame_number: usize) -> f64 {
+        let shown = mock.newest_picture().unwrap();
+        moving_picture(frame_number)
+            .average_difference(shown)
+            .unwrap()
     }
 
     #[test]
@@ -147,5 +245,99 @@ mod tests {
         mock.step(at(1)).unwrap();
 
         assert!(mock.is_connected(at(1)));
+    }
+
+    #[test]
+    fn there_is_no_picture_before_the_first_frame() {
+        let (mut mock, _pc) = mock_and_pc();
+
+        mock.step(at(0)).unwrap();
+
+        assert!(mock.newest_picture().is_none());
+        assert_eq!(mock.pictures_shown(), 0);
+    }
+
+    #[test]
+    fn a_frame_from_the_pc_becomes_a_picture() {
+        let (mut mock, mut pc) = mock_and_pc();
+        let mut encoder = new_encoder();
+
+        pc.send(&video_message(&mut encoder, 0), 0).unwrap();
+        mock.step(at(0)).unwrap();
+
+        assert_eq!(mock.pictures_shown(), 1);
+        assert!(difference_from_shown(&mock, 0) < CLOSE_ENOUGH);
+    }
+
+    #[test]
+    fn the_picture_follows_the_newest_frame() {
+        let (mut mock, mut pc) = mock_and_pc();
+        let mut encoder = new_encoder();
+
+        for frame_number in 0..5 {
+            pc.send(&video_message(&mut encoder, frame_number), 0)
+                .unwrap();
+            mock.step(at(0)).unwrap();
+        }
+
+        assert_eq!(mock.pictures_shown(), 5);
+        assert!(difference_from_shown(&mock, 4) < CLOSE_ENOUGH);
+    }
+
+    #[test]
+    fn a_frame_that_arrives_after_a_newer_one_is_ignored() {
+        let (first, mut raw_pc) = FakeNetwork::new().links();
+        let mut mock = Mock::new(Connection::new(Box::new(first))).unwrap();
+        let mut encoder = new_encoder();
+        let older = split_into_packets(&video_message(&mut encoder, 0), 1, 0).unwrap();
+        let newer = split_into_packets(&video_message(&mut encoder, 1), 2, 0).unwrap();
+
+        for packet in newer.iter().chain(&older) {
+            yume_net::PacketLink::send(&mut raw_pc, packet).unwrap();
+        }
+        mock.step(at(0)).unwrap();
+
+        assert_eq!(mock.pictures_shown() + mock.broken_frames(), 1);
+    }
+
+    #[test]
+    fn the_picture_recovers_at_the_next_keyframe_after_a_lost_frame() {
+        let (mut mock, mut pc) = mock_and_pc();
+        let mut encoder = new_encoder();
+        let frames_until_next_keyframe = FRAMES_BETWEEN_KEYFRAMES as usize;
+
+        for frame_number in 0..=frames_until_next_keyframe {
+            let message = video_message(&mut encoder, frame_number);
+            if frame_number != 3 {
+                pc.send(&message, 0).unwrap();
+            }
+            mock.step(at(0)).unwrap();
+        }
+
+        assert!(difference_from_shown(&mock, frames_until_next_keyframe) < CLOSE_ENOUGH);
+    }
+
+    #[test]
+    fn the_picture_keeps_recovering_with_two_percent_packet_loss() {
+        let network = FakeNetwork::new();
+        let (mut mock, mut pc) = mock_and_pc_on(&network);
+        let mut encoder = new_encoder();
+        network.lose_one_packet_in(50);
+        let mut good_pictures = 0;
+
+        for frame_number in 0..300 {
+            let now_nanos = frame_number as u64 * 33_000_000;
+            pc.send(&video_message(&mut encoder, frame_number), now_nanos)
+                .unwrap();
+            let shown_before = mock.pictures_shown();
+            mock.step(at(now_nanos)).unwrap();
+            let got_a_picture = mock.pictures_shown() > shown_before;
+            if got_a_picture && difference_from_shown(&mock, frame_number) < CLOSE_ENOUGH {
+                good_pictures += 1;
+            }
+        }
+
+        assert!(good_pictures > 200, "only {good_pictures} of 300 were good");
+        assert!(mock.is_connected(at(299 * 33_000_000)));
     }
 }

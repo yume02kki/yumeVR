@@ -170,6 +170,7 @@ dependencies = [
  "yume-common",
  "yume-net",
  "yume-protocol",
+ "yume-video",
 ]
 
 [[package]]
@@ -194,6 +195,7 @@ dependencies = [
  "yume-common",
  "yume-net",
  "yume-protocol",
+ "yume-video",
 ]
 
 [[package]]

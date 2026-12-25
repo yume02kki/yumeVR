@@ -8,6 +8,8 @@ struct Wires {
     to_second: VecDeque<Vec<u8>>,
     unplugged: bool,
     packets_to_lose: usize,
+    lose_one_in: Option<usize>,
+    packets_sent: usize,
 }
 
 pub struct FakeNetwork {
@@ -26,6 +28,8 @@ impl FakeNetwork {
             to_second: VecDeque::new(),
             unplugged: false,
             packets_to_lose: 0,
+            lose_one_in: None,
+            packets_sent: 0,
         };
         FakeNetwork {
             wires: Arc::new(Mutex::new(wires)),
@@ -51,6 +55,10 @@ impl FakeNetwork {
     pub fn lose_next_packets(&self, count: usize) {
         self.wires.lock().unwrap().packets_to_lose = count;
     }
+
+    pub fn lose_one_packet_in(&self, every: usize) {
+        self.wires.lock().unwrap().lose_one_in = Some(every);
+    }
 }
 
 impl Default for FakeNetwork {
@@ -67,6 +75,12 @@ impl PacketLink for FakeLink {
         }
         if wires.packets_to_lose > 0 {
             wires.packets_to_lose -= 1;
+            return Ok(());
+        }
+        wires.packets_sent += 1;
+        if let Some(every) = wires.lose_one_in
+            && wires.packets_sent.is_multiple_of(every)
+        {
             return Ok(());
         }
         if self.is_first {
@@ -125,6 +139,23 @@ mod tests {
 
         assert_eq!(second.receive().unwrap(), Some(vec![2]));
         assert_eq!(second.receive().unwrap(), None);
+    }
+
+    #[test]
+    fn it_can_lose_one_packet_in_every_so_many() {
+        let network = FakeNetwork::new();
+        let (mut first, mut second) = network.links();
+
+        network.lose_one_packet_in(50);
+        for _ in 0..1000 {
+            first.send(&[1]).unwrap();
+        }
+        let mut arrived = 0;
+        while second.receive().unwrap().is_some() {
+            arrived += 1;
+        }
+
+        assert_eq!(arrived, 980);
     }
 
     #[test]

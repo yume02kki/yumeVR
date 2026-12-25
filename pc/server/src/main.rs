@@ -1,7 +1,9 @@
 mod server;
 mod status;
+mod test_picture;
+mod video_stream;
 
-use server::Server;
+use server::{Server, ServerError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use yume_common::PcTime;
@@ -22,8 +24,15 @@ fn main() {
             return;
         }
     };
+    let server = match Server::new(Connection::new(Box::new(link))) {
+        Ok(server) => server,
+        Err(error) => {
+            println!("could not start the video encoder: {error:?}");
+            return;
+        }
+    };
     println!("yume-server is listening on UDP port {port}");
-    run(Server::new(Connection::new(Box::new(link))));
+    run(server);
 }
 
 fn port_from_arguments() -> Option<u16> {
@@ -38,8 +47,10 @@ fn run(mut server: Server) {
     let mut last_status = PcTime::from_nanos(0);
     loop {
         let now = PcTime::from_nanos(started.elapsed().as_nanos() as u64);
-        if let Err(error) = server.step(now) {
-            println!("network error: {error:?}");
+        match server.step(now) {
+            Ok(()) => {}
+            Err(ServerError::Net(error)) => println!("network error: {error:?}"),
+            Err(ServerError::Video(error)) => println!("video error: {error:?}"),
         }
         if now.nanos_since(last_status) >= STATUS_INTERVAL_NANOS {
             println!("{}", status::status_line(&server.status(now)));

@@ -1,30 +1,63 @@
 use crate::status::Status;
-use yume_common::PcTime;
+use crate::video_stream::{VideoStream, nanos_between};
+use std::time::Instant;
+use yume_common::{PcTime, Pose};
 use yume_net::{Connection, NetError};
 use yume_protocol::{Message, PoseMessage, Received};
+use yume_video::VideoError;
+
+#[derive(Debug)]
+pub enum ServerError {
+    Net(NetError),
+    Video(VideoError),
+}
 
 pub struct Server {
     connection: Connection,
+    video: VideoStream,
+    hmd_was_connected: bool,
     newest_pose: Option<PoseMessage>,
     newest_pose_counter: Option<u32>,
     bad_packets: u64,
 }
 
 impl Server {
-    pub fn new(connection: Connection) -> Server {
-        Server {
+    pub fn new(connection: Connection) -> Result<Server, VideoError> {
+        Ok(Server {
             connection,
+            video: VideoStream::new()?,
+            hmd_was_connected: false,
             newest_pose: None,
             newest_pose_counter: None,
             bad_packets: 0,
-        }
+        })
     }
 
-    pub fn step(&mut self, now: PcTime) -> Result<(), NetError> {
+    pub fn step(&mut self, now: PcTime) -> Result<(), ServerError> {
         if !self.connection.is_connected(now.as_nanos()) {
             self.newest_pose = None;
             self.newest_pose_counter = None;
         }
+        self.receive_everything(now).map_err(ServerError::Net)?;
+        self.send_video_if_due(now)
+    }
+
+    pub fn status(&self, now: PcTime) -> Status {
+        let hmd_connected = self.connection.is_connected(now.as_nanos());
+        let mut head = None;
+        if hmd_connected {
+            head = self.newest_head();
+        }
+        Status {
+            hmd_connected,
+            clock_check: self.connection.clock_check(),
+            head,
+            bad_packets: self.bad_packets,
+            video: self.video.status(),
+        }
+    }
+
+    fn receive_everything(&mut self, now: PcTime) -> Result<(), NetError> {
         loop {
             match self.connection.poll(now.as_nanos()) {
                 Ok(Some(received)) => self.handle(received),
@@ -32,22 +65,6 @@ impl Server {
                 Err(NetError::BadPacket(_)) => self.bad_packets += 1,
                 Err(error) => return Err(error),
             }
-        }
-    }
-
-    pub fn status(&self, now: PcTime) -> Status {
-        let hmd_connected = self.connection.is_connected(now.as_nanos());
-        let mut head = None;
-        if let Some(pose) = self.newest_pose
-            && hmd_connected
-        {
-            head = pose.head;
-        }
-        Status {
-            hmd_connected,
-            clock_check: self.connection.clock_check(),
-            head,
-            bad_packets: self.bad_packets,
         }
     }
 
@@ -63,14 +80,45 @@ impl Server {
         self.newest_pose = Some(pose);
         self.newest_pose_counter = Some(received.counter);
     }
+
+    fn send_video_if_due(&mut self, now: PcTime) -> Result<(), ServerError> {
+        let hmd_connected = self.connection.is_connected(now.as_nanos());
+        if hmd_connected && !self.hmd_was_connected {
+            self.video.request_keyframe();
+        }
+        self.hmd_was_connected = hmd_connected;
+        if !hmd_connected || !self.video.is_time_for_a_frame(now) {
+            return Ok(());
+        }
+        let head = self.newest_head().unwrap_or(Pose::IDENTITY);
+        let frame = self
+            .video
+            .next_frame(head, now)
+            .map_err(ServerError::Video)?;
+        let send_started = Instant::now();
+        let message = Message::VideoFrame(frame);
+        let sent = self.connection.send(&message, now.as_nanos());
+        sent.map_err(ServerError::Net)?;
+        self.video
+            .note_frame_sent(nanos_between(send_started, Instant::now()));
+        Ok(())
+    }
+
+    fn newest_head(&self) -> Option<Pose> {
+        match self.newest_pose {
+            Some(pose) => pose.head,
+            None => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yume_common::{ControllerState, Pose};
+    use yume_common::ControllerState;
     use yume_net::{FakeLink, FakeNetwork, PacketLink};
-    use yume_protocol::split_into_packets;
+    use yume_protocol::{VideoFrame, split_into_packets};
+    use yume_video::Decoder;
 
     const SECOND: u64 = 1_000_000_000;
 
@@ -80,7 +128,14 @@ mod tests {
 
     fn server_and_raw_hmd_link() -> (Server, FakeLink) {
         let (first, second) = FakeNetwork::new().links();
-        (Server::new(Connection::new(Box::new(first))), second)
+        let server = Server::new(Connection::new(Box::new(first))).unwrap();
+        (server, second)
+    }
+
+    fn server_and_hmd() -> (Server, Connection) {
+        let (first, second) = FakeNetwork::new().links();
+        let server = Server::new(Connection::new(Box::new(first))).unwrap();
+        (server, Connection::new(Box::new(second)))
     }
 
     fn pose_with_head_at_x(x: f32) -> Message {
@@ -103,6 +158,16 @@ mod tests {
 
     fn head_x(server: &Server, now: PcTime) -> Option<f32> {
         server.status(now).head.map(|head| head.position.x)
+    }
+
+    fn frames_received_by(hmd: &mut Connection, now_nanos: u64) -> Vec<VideoFrame> {
+        let mut frames = Vec::new();
+        while let Some(received) = hmd.poll(now_nanos).unwrap() {
+            if let Message::VideoFrame(frame) = received.message {
+                frames.push(frame);
+            }
+        }
+        frames
     }
 
     #[test]
@@ -186,5 +251,65 @@ mod tests {
 
         assert_eq!(server.status(at(0)).bad_packets, 1);
         assert_eq!(head_x(&server, at(0)), Some(0.5));
+    }
+
+    #[test]
+    fn no_video_is_made_while_there_is_no_hmd() {
+        let (mut server, mut hmd) = server_and_hmd();
+
+        server.step(at(0)).unwrap();
+        server.step(at(SECOND)).unwrap();
+
+        assert_eq!(server.status(at(SECOND)).video.frames_sent, 0);
+        assert!(frames_received_by(&mut hmd, SECOND).is_empty());
+    }
+
+    #[test]
+    fn a_connected_hmd_gets_a_frame_drawn_for_its_newest_head_pose() {
+        let (mut server, mut hmd) = server_and_hmd();
+        hmd.send(&pose_with_head_at_x(0.25), 0).unwrap();
+
+        server.step(at(0)).unwrap();
+        let frames = frames_received_by(&mut hmd, 0);
+
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].head_pose.position.x, 0.25);
+        assert_eq!(server.status(at(0)).video.frames_sent, 1);
+    }
+
+    #[test]
+    fn frames_go_out_ninety_times_a_second() {
+        let (mut server, mut hmd) = server_and_hmd();
+        let mut frames = 0;
+
+        for millisecond in 0..1000 {
+            let now_nanos = millisecond * 1_000_000;
+            hmd.send(&pose_with_head_at_x(0.0), now_nanos).unwrap();
+            server.step(at(now_nanos)).unwrap();
+            frames += frames_received_by(&mut hmd, now_nanos).len();
+        }
+
+        assert_eq!(frames, 90);
+    }
+
+    #[test]
+    fn an_hmd_that_comes_back_starts_with_a_complete_picture() {
+        let (mut server, mut hmd) = server_and_hmd();
+        hmd.send(&pose_with_head_at_x(0.0), 0).unwrap();
+        server.step(at(0)).unwrap();
+        hmd.send(&pose_with_head_at_x(0.0), 20_000_000).unwrap();
+        server.step(at(20_000_000)).unwrap();
+        frames_received_by(&mut hmd, 20_000_000);
+        server.step(at(20_000_001)).unwrap();
+        server.step(at(4 * SECOND)).unwrap();
+        assert!(!server.status(at(4 * SECOND)).hmd_connected);
+
+        hmd.send(&pose_with_head_at_x(0.0), 5 * SECOND).unwrap();
+        server.step(at(5 * SECOND)).unwrap();
+        let frames = frames_received_by(&mut hmd, 5 * SECOND);
+
+        assert_eq!(frames.len(), 1);
+        let decoded = Decoder::new().unwrap().decode(&frames[0].h264).unwrap();
+        assert!(decoded.is_some());
     }
 }

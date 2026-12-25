@@ -1,3 +1,4 @@
+use crate::video_stream::VideoStatus;
 use yume_common::Pose;
 use yume_net::ClockCheck;
 
@@ -9,6 +10,7 @@ pub struct Status {
     pub clock_check: Option<ClockCheck>,
     pub head: Option<Pose>,
     pub bad_packets: u64,
+    pub video: VideoStatus,
 }
 
 pub fn status_line(status: &Status) -> String {
@@ -17,7 +19,7 @@ pub fn status_line(status: &Status) -> String {
     }
     let mut line = String::from("HMD: connected");
     if let Some(clock_check) = status.clock_check {
-        let round_trip = clock_check.round_trip_nanos as f64 / NANOS_PER_MILLI;
+        let round_trip = millis(clock_check.round_trip_nanos);
         let clock_difference = clock_check.their_clock_minus_ours_nanos as f64 / NANOS_PER_MILLI;
         line += &format!(" | round trip: {round_trip:.2} ms");
         line += &format!(" | HMD clock is ahead by: {clock_difference:.2} ms");
@@ -32,10 +34,25 @@ pub fn status_line(status: &Status) -> String {
         }
         None => line += " | head: not tracked",
     }
+    line += &video_part(&status.video);
     if status.bad_packets > 0 {
         line += &format!(" | bad packets: {}", status.bad_packets);
     }
     line
+}
+
+fn video_part(video: &VideoStatus) -> String {
+    format!(
+        " | frames sent: {} | draw: {:.2} ms, encode: {:.2} ms, send: {:.2} ms",
+        video.frames_sent,
+        millis(video.draw_nanos),
+        millis(video.encode_nanos),
+        millis(video.send_nanos),
+    )
+}
+
+fn millis(nanos: u64) -> f64 {
+    nanos as f64 / NANOS_PER_MILLI
 }
 
 #[cfg(test)]
@@ -43,11 +60,19 @@ mod tests {
     use super::*;
     use yume_common::{Position, Rotation};
 
+    const NO_VIDEO_YET: &str = " | frames sent: 0 | draw: 0.00 ms, encode: 0.00 ms, send: 0.00 ms";
+
     const CONNECTED: Status = Status {
         hmd_connected: true,
         clock_check: None,
         head: None,
         bad_packets: 0,
+        video: VideoStatus {
+            frames_sent: 0,
+            draw_nanos: 0,
+            encode_nanos: 0,
+            send_nanos: 0,
+        },
     };
 
     #[test]
@@ -64,12 +89,12 @@ mod tests {
     fn a_connected_hmd_without_a_pose_yet() {
         assert_eq!(
             status_line(&CONNECTED),
-            "HMD: connected | head: not tracked"
+            format!("HMD: connected | head: not tracked{NO_VIDEO_YET}")
         );
     }
 
     #[test]
-    fn the_full_line_shows_delay_clock_and_head() {
+    fn the_line_shows_delay_clock_and_head() {
         let status = Status {
             clock_check: Some(ClockCheck {
                 their_clock_minus_ours_nanos: -2_500_000,
@@ -93,7 +118,27 @@ mod tests {
 
         assert_eq!(
             status_line(&status),
-            "HMD: connected | round trip: 1.25 ms | HMD clock is ahead by: -2.50 ms | head: x 0.10 y 1.60 z -0.25"
+            format!(
+                "HMD: connected | round trip: 1.25 ms | HMD clock is ahead by: -2.50 ms | head: x 0.10 y 1.60 z -0.25{NO_VIDEO_YET}"
+            )
+        );
+    }
+
+    #[test]
+    fn the_line_shows_the_time_spent_in_each_video_step() {
+        let status = Status {
+            video: VideoStatus {
+                frames_sent: 180,
+                draw_nanos: 1_500_000,
+                encode_nanos: 3_250_000,
+                send_nanos: 40_000,
+            },
+            ..CONNECTED
+        };
+
+        assert_eq!(
+            status_line(&status),
+            "HMD: connected | head: not tracked | frames sent: 180 | draw: 1.50 ms, encode: 3.25 ms, send: 0.04 ms"
         );
     }
 
@@ -106,7 +151,7 @@ mod tests {
 
         assert_eq!(
             status_line(&status),
-            "HMD: connected | head: not tracked | bad packets: 3"
+            format!("HMD: connected | head: not tracked{NO_VIDEO_YET} | bad packets: 3")
         );
     }
 }

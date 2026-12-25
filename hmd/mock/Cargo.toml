@@ -7,3 +7,4 @@ edition = "2024"
 yume-common = { path = "../../shared/common" }
 yume-protocol = { path = "../../shared/protocol" }
 yume-net = { path = "../../shared/net" }
+yume-video = { path = "../../shared/video" }

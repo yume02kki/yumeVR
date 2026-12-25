@@ -13,9 +13,12 @@ const REPORT_INTERVAL_NANOS: u64 = 1_000_000_000;
 
 fn main() {
     let Some(pc_address) = pc_address_from_arguments() else {
-        println!("usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}]");
+        println!(
+            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm]"
+        );
         return;
     };
+    let picture_path = std::env::args().nth(2);
     let link = match UdpLink::connect(pc_address) {
         Ok(link) => link,
         Err(error) => {
@@ -23,8 +26,15 @@ fn main() {
             return;
         }
     };
+    let mock = match Mock::new(Connection::new(Box::new(link))) {
+        Ok(mock) => mock,
+        Err(error) => {
+            println!("could not start the video decoder: {error:?}");
+            return;
+        }
+    };
     println!("yume-mock is sending poses to {pc_address}");
-    run(Mock::new(Connection::new(Box::new(link))));
+    run(mock, picture_path);
 }
 
 fn pc_address_from_arguments() -> Option<SocketAddr> {
@@ -35,7 +45,7 @@ fn pc_address_from_arguments() -> Option<SocketAddr> {
     address.to_socket_addrs().ok()?.next()
 }
 
-fn run(mut mock: Mock) {
+fn run(mut mock: Mock, picture_path: Option<String>) {
     let started = Instant::now();
     let mut last_report = HmdTime::from_nanos(0);
     loop {
@@ -45,6 +55,7 @@ fn run(mut mock: Mock) {
         }
         if now.nanos_since(last_report) >= REPORT_INTERVAL_NANOS {
             println!("{}", report_line(&mock, now));
+            save_newest_picture(&mock, &picture_path);
             last_report = now;
         }
         sleep(STEP_PAUSE);
@@ -57,5 +68,26 @@ fn report_line(mock: &Mock, now: HmdTime) -> String {
     } else {
         "none"
     };
-    format!("PC: {pc} | poses sent: {}", mock.poses_sent())
+    let size = match mock.newest_picture() {
+        Some(picture) => format!("{}x{}", picture.width(), picture.height()),
+        None => String::from("none yet"),
+    };
+    format!(
+        "PC: {pc} | poses sent: {} | pictures shown: {} | picture: {size} | broken frames: {} | incomplete frames: {}",
+        mock.poses_sent(),
+        mock.pictures_shown(),
+        mock.broken_frames(),
+        mock.incomplete_frames(),
+    )
+}
+
+fn save_newest_picture(mock: &Mock, picture_path: &Option<String>) {
+    let (Some(picture), Some(path)) = (mock.newest_picture(), picture_path) else {
+        return;
+    };
+    let mut bytes = format!("P6\n{} {}\n255\n", picture.width(), picture.height()).into_bytes();
+    bytes.extend_from_slice(picture.rgb());
+    if let Err(error) = std::fs::write(path, bytes) {
+        println!("could not save the picture to {path}: {error}");
+    }
 }
