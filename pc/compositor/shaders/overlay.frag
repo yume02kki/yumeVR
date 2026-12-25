@@ -15,13 +15,16 @@ const vec3 LIGHT = vec3(0.90, 0.88, 0.82);
 const vec3 DARK = vec3(0.0075, 0.0080, 0.0123);
 
 void main() {
+    // One plain colour. dot.x says how much of it shows at its left edge, dot.y at its right.
     if (push.color.a > 0.0) {
-        drawn = vec4(push.color.rgb, mix(0.8, 0.15, place.x));
+        drawn = vec4(push.color.rgb, mix(push.dot.x, push.dot.y, place.x));
         return;
     }
+    // A piece of the menu's picture. color.r says how much of it shows.
     drawn = texture(menu, place);
     float radius = push.dot.z;
     if (radius <= 0.0) {
+        drawn.a *= push.color.r;
         return;
     }
     vec2 apart = (place - push.dot.xy) * vec2(1.0, 1.0 / push.dot.w);
@@ -31,5 +34,5 @@ void main() {
     float middle = 1.0 - smoothstep(radius - soft, radius, far);
     drawn.rgb = mix(drawn.rgb, DARK, ring);
     drawn.rgb = mix(drawn.rgb, LIGHT, middle);
-    drawn.a = max(drawn.a, ring);
+    drawn.a = max(drawn.a, ring) * push.color.r;
 }

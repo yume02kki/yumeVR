@@ -10,6 +10,10 @@ It decides three things and touches no graphics card:
 - **Where it hangs.** It opens 1.5 m in front of you and then stays there in the room.
   `quads_for_each_eye` gives, for a head position, where the menu and the pointing ray land in
   each eye's picture.
+- **How it comes and goes.** Opening takes a fifth of a second: the game behind it dims, and the
+  menu fades in, grows a little and rises into place. Closing runs the same backwards. `move_on`
+  takes the time and moves this along. The game gets its buttons back the moment you close the
+  menu, not when the fading ends.
 - **What you point at.** A ray from a controller lights up the button it hits, and pulling the
   trigger presses it. `step` returns the presses the server has to act on.
 

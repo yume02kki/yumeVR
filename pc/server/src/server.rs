@@ -583,6 +583,7 @@ impl Server {
             Some(as_the_game_saw_it) => as_the_game_saw_it.moved_by(back_to_the_room),
             None => head,
         };
+        self.overlay.move_on(now.as_nanos());
         let menu = self.menu_quads(game_head);
         let Some(from_game) = self.games.picture(&menu) else {
             return self.video.next_frame(head, now);

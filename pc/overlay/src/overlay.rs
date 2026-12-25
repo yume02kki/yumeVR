@@ -11,8 +11,16 @@ const TRIGGER_PULLED: f32 = 0.5;
 const NEAREST_DRAWN: f32 = 0.05;
 const RAY_WIDTH: f32 = 0.004;
 const RAY_COLOR: [f32; 4] = [0.90, 0.88, 0.82, 1.0];
-const NO_COLOR: [f32; 4] = [0.0; 4];
+const RAY_SHOWS_AT_THE_HAND: f32 = 0.8;
+const RAY_SHOWS_AT_THE_MENU: f32 = 0.15;
 const NO_DOT: [f32; 4] = [0.0; 4];
+const DIM_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// How much of the game the dimming hides while the menu is fully open.
+const DIM: f32 = 0.6;
+const NANOS_TO_OPEN: f32 = 200_000_000.0;
+/// The menu grows from this size and rises this far, in metres, while it opens.
+const SIZE_AT_THE_START: f32 = 0.92;
+const RISES_WHILE_OPENING: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hands {
@@ -52,6 +60,14 @@ pub struct Overlay {
     right_trigger_was_pulled: bool,
     canvas: Canvas,
     picture_is_new: bool,
+    /// From 0, not there, to 1, fully open. It moves a little with every step of the clock.
+    shown: f32,
+    clock_nanos: Option<u64>,
+}
+
+/// Starts and stops gently, as the design sheet asks.
+fn gently(shown: f32) -> f32 {
+    shown * shown * (3.0 - 2.0 * shown)
 }
 
 fn point(x: f32, y: f32, z: f32) -> Position {
@@ -90,11 +106,27 @@ impl Overlay {
             right_trigger_was_pulled: false,
             canvas: Canvas::new(look::WIDTH, look::HEIGHT),
             picture_is_new: false,
+            shown: 0.0,
+            clock_nanos: None,
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Opening and closing take a moment. Call this with the time before asking for the quads.
+    pub fn move_on(&mut self, now_nanos: u64) {
+        let passed = match self.clock_nanos {
+            Some(before) => now_nanos.saturating_sub(before) as f32,
+            None => 0.0,
+        };
+        self.clock_nanos = Some(now_nanos);
+        let step = passed / NANOS_TO_OPEN;
+        self.shown = match self.open {
+            true => (self.shown + step).min(1.0),
+            false => (self.shown - step).max(0.0),
+        };
     }
 
     pub fn close(&mut self) {
@@ -231,7 +263,7 @@ impl Overlay {
     }
 
     pub fn quads_for_each_eye(&self, head: Pose) -> Vec<Vec<Quad>> {
-        if !self.open {
+        if self.shown <= 0.0 {
             return Vec::new();
         }
         let mut eyes = Vec::new();
@@ -252,8 +284,13 @@ impl Overlay {
     fn quads_for(&self, eye: Pose, sees: FieldOfView) -> Vec<Quad> {
         let lens = Matrix::eye_picture(sees, NEAREST_DRAWN);
         let picture_from_room = lens.after(Matrix::from_pose(eye.backwards()));
+        let shown = gently(self.shown);
+        let size = SIZE_AT_THE_START + (1.0 - SIZE_AT_THE_START) * shown;
         let (width, height) = size_in_the_room();
-        let room_from_menu = Matrix::from_pose(self.place).after(Matrix::stretch(width, height));
+        let mut place = self.place;
+        place.position.y -= RISES_WHILE_OPENING * (1.0 - shown);
+        let room_from_menu =
+            Matrix::from_pose(place).after(Matrix::stretch(width * size, height * size));
         let mut dot = NO_DOT;
         if let Some(pointer) = self.pointer {
             dot = [
@@ -263,15 +300,23 @@ impl Overlay {
                 look::WIDTH as f32 / look::HEIGHT as f32,
             ];
         }
-        let mut quads = vec![Quad {
+        let dimming = Quad {
+            picture_from_quad: Matrix::stretch(2.0, 2.0),
+            dot: [DIM * shown, DIM * shown, 0.0, 0.0],
+            color: DIM_COLOR,
+        };
+        let menu = Quad {
             picture_from_quad: picture_from_room.after(room_from_menu),
             dot,
-            color: NO_COLOR,
-        }];
+            color: [shown, 0.0, 0.0, 0.0],
+        };
+        let mut quads = vec![dimming, menu];
         if let Some(pointer) = self.pointer {
+            let at_the_hand = RAY_SHOWS_AT_THE_HAND * shown;
+            let at_the_menu = RAY_SHOWS_AT_THE_MENU * shown;
             quads.push(Quad {
                 picture_from_quad: picture_from_room.after(ray(pointer, eye.position)),
-                dot: NO_DOT,
+                dot: [at_the_hand, at_the_menu, 0.0, 0.0],
                 color: RAY_COLOR,
             });
         }
@@ -306,6 +351,10 @@ fn ray(pointer: Pointer, eye: Position) -> Matrix {
 mod tests {
     use super::*;
 
+    const SECOND: u64 = 1_000_000_000;
+    /// The dimming comes first, then the menu.
+    const MENU: usize = 1;
+
     const HEAD: Pose = Pose {
         position: Position {
             x: 0.0,
@@ -335,6 +384,8 @@ mod tests {
         let mut overlay = Overlay::new();
         overlay.step(&with_menu_down(), Facts::default());
         overlay.step(&hands(), Facts::default());
+        overlay.move_on(0);
+        overlay.move_on(SECOND);
         overlay
     }
 
@@ -513,6 +564,45 @@ mod tests {
     }
 
     #[test]
+    fn the_game_dims_and_the_menu_grows_while_it_opens() {
+        let mut overlay = Overlay::new();
+        overlay.step(&with_menu_down(), Facts::default());
+        overlay.move_on(0);
+        assert!(overlay.quads_for_each_eye(HEAD).is_empty());
+
+        overlay.move_on(SECOND / 10);
+        let halfway = overlay.quads_for_each_eye(HEAD);
+        overlay.move_on(SECOND);
+        let open = overlay.quads_for_each_eye(HEAD);
+
+        assert_eq!(halfway[0][0].color, DIM_COLOR);
+        assert_eq!(halfway[0][0].dot[0], DIM * 0.5);
+        assert_eq!(halfway[0][MENU].color[0], 0.5);
+        assert_eq!(open[0][0].dot[0], DIM);
+        assert_eq!(open[0][MENU].color[0], 1.0);
+        let width_of = |quad: &Quad| {
+            let left = quad.picture_from_quad.place([-0.5, 0.0, 0.0, 1.0]);
+            let right = quad.picture_from_quad.place([0.5, 0.0, 0.0, 1.0]);
+            right[0] / right[3] - left[0] / left[3]
+        };
+        assert!(width_of(&halfway[0][MENU]) < width_of(&open[0][MENU]));
+    }
+
+    #[test]
+    fn a_closing_menu_fades_out_and_is_then_gone() {
+        let mut overlay = opened();
+        overlay.close();
+
+        overlay.move_on(SECOND + SECOND / 10);
+        let fading = overlay.quads_for_each_eye(HEAD);
+        overlay.move_on(2 * SECOND);
+
+        assert!(!overlay.is_open());
+        assert_eq!(fading[0][MENU].color[0], 0.5);
+        assert!(overlay.quads_for_each_eye(HEAD).is_empty());
+    }
+
+    #[test]
     fn a_closed_menu_draws_nothing() {
         assert!(Overlay::new().quads_for_each_eye(HEAD).is_empty());
     }
@@ -524,8 +614,8 @@ mod tests {
         let eyes = overlay.quads_for_each_eye(HEAD);
 
         assert_eq!(eyes.len(), 2);
-        let left = eyes[0][0].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
-        let right = eyes[1][0].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
+        let left = eyes[0][MENU].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
+        let right = eyes[1][MENU].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
         assert!(left[3] > 1.0);
         assert!(left[0] / left[3] > 0.2 && left[0] / left[3] < 0.4);
         assert!(right[0] / right[3] < -0.2 && right[0] / right[3] > -0.4);
@@ -540,8 +630,8 @@ mod tests {
 
         let eyes = overlay.quads_for_each_eye(HEAD);
 
-        assert_eq!(eyes[0].len(), 2);
-        assert!(eyes[0][0].dot[2] > 0.0);
-        assert_eq!(eyes[0][1].color, RAY_COLOR);
+        assert_eq!(eyes[0].len(), 3);
+        assert!(eyes[0][MENU].dot[2] > 0.0);
+        assert_eq!(eyes[0][2].color, RAY_COLOR);
     }
 }
