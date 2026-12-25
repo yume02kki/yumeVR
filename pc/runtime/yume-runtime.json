@@ -1,0 +1,7 @@
+{
+    "file_format_version": "1.0.0",
+    "runtime": {
+        "name": "yumeVR",
+        "library_path": "../../target/debug/libyume_runtime.so"
+    }
+}

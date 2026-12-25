@@ -336,6 +336,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openxr-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a14ca57ec44ce3b701d9a02f64ab0179ba53dfb30365df236a03377366037fb"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "orbclient"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -840,6 +849,15 @@ name = "yume-protocol"
 version = "0.1.0"
 dependencies = [
  "yume-common",
+]
+
+[[package]]
+name = "yume-runtime"
+version = "0.1.0"
+dependencies = [
+ "openxr-sys",
+ "yume-common",
+ "yume-ipc",
 ]
 
 [[package]]
