@@ -6,7 +6,9 @@ use crate::status::Status;
 use crate::video_stream::{VideoStream, nanos_between};
 use std::time::Instant;
 use yume_audio::AudioError;
-use yume_common::{ControllerState, PcTime, Pose, Position, Rotation, TrackerPoses, TrackerRole};
+use yume_common::{
+    ControllerState, PcTime, Pose, Position, Rotation, TrackerPoses, TrackerRole, eye_distance_from,
+};
 use yume_compositor::{Compositor, OverlayQuad};
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
 use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
@@ -217,6 +219,15 @@ impl Server {
         }
     }
 
+    /// How far apart the HMD says its lenses are set, or the usual distance until it says so.
+    fn eye_distance(&self) -> f32 {
+        let told = self
+            .device_status
+            .as_ref()
+            .and_then(|status| status.eye_distance);
+        eye_distance_from(told)
+    }
+
     pub fn tracking(&self, now: PcTime) -> Tracking {
         let Some(pose) = self.pose_from_a_connected_hmd(now) else {
             return Tracking::NOTHING;
@@ -247,6 +258,7 @@ impl Server {
                 input: self.input_for_games(pose.right_input),
             },
             trackers,
+            eye_distance: self.eye_distance(),
             game_should_stop: matches!(self.game_should_stop_until, Some(until) if now < until),
         }
     }
@@ -348,7 +360,7 @@ impl Server {
                 .set_overlay_picture(canvas.width, canvas.height, &canvas.rgba);
         }
         let mut eyes = Vec::new();
-        for quads in self.overlay.quads_for_each_eye(head) {
+        for quads in self.overlay.quads_for_each_eye(head, self.eye_distance()) {
             let mut eye = Vec::new();
             for quad in quads {
                 eye.push(OverlayQuad {
@@ -615,6 +627,7 @@ impl Server {
         };
         self.overlay.move_on(now.as_nanos());
         let menu = self.menu_quads(game_head);
+        self.games.use_eye_distance(self.eye_distance());
         let Some(from_game) = self.games.picture(&menu) else {
             return self.video.next_frame(head, now);
         };
@@ -1006,6 +1019,7 @@ mod tests {
             head_battery: Some(82),
             left_battery: Some(64),
             right_battery: None,
+            eye_distance: Some(520),
             name: String::from(name),
         })
     }

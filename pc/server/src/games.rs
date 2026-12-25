@@ -1,6 +1,6 @@
 use crate::game_layers::{layers_for_each_eye, source_view};
 use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
-use yume_common::Pose;
+use yume_common::{EYE_DISTANCE, Pose};
 use yume_compositor::{
     Compositor, CompositorError, DrawnOnTop, OverlayQuad, SourceImages, SourceView, SwapchainKey,
 };
@@ -12,6 +12,7 @@ pub struct Games {
     merges_for_the_encoder: bool,
     newest: Option<NewestFrame>,
     newest_is_new: bool,
+    eye_distance: f32,
 }
 
 struct NewestFrame {
@@ -34,6 +35,7 @@ impl Games {
             compositor,
             merges_for_the_encoder: false,
             newest: None,
+            eye_distance: EYE_DISTANCE,
             newest_is_new: false,
         }
     }
@@ -43,6 +45,7 @@ impl Games {
             compositor: Some(compositor),
             merges_for_the_encoder: true,
             newest: None,
+            eye_distance: EYE_DISTANCE,
             newest_is_new: false,
         }
     }
@@ -115,6 +118,11 @@ impl Games {
         }
     }
 
+    /// How far apart the eyes are, in metres. A game's sign in the room is placed with it.
+    pub fn use_eye_distance(&mut self, eye_distance: f32) {
+        self.eye_distance = eye_distance;
+    }
+
     fn newest_views(&self) -> Vec<SourceView> {
         let Some(newest) = &self.newest else {
             return Vec::new();
@@ -129,7 +137,7 @@ impl Games {
     fn drawn_on_top(&self, menu: &[Vec<OverlayQuad>]) -> Vec<DrawnOnTop> {
         let mut layers = [Vec::new(), Vec::new()];
         if let Some(newest) = &self.newest {
-            layers = layers_for_each_eye(newest.game, &newest.frame.layers);
+            layers = layers_for_each_eye(newest.game, &newest.frame.layers, self.eye_distance);
         }
         let nothing_to_draw = menu.is_empty() && layers.iter().all(Vec::is_empty);
         if nothing_to_draw {

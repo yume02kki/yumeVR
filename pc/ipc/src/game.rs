@@ -1,5 +1,5 @@
 use std::os::fd::OwnedFd;
-use yume_common::{ControllerState, Eye, Pose, TrackerPoses};
+use yume_common::{ControllerState, EYE_DISTANCE, Eye, Pose, TrackerPoses};
 
 pub const MOST_IMAGES_IN_A_SWAPCHAIN: usize = 8;
 pub const MOST_VIEWS_IN_A_FRAME: usize = 2;
@@ -23,6 +23,8 @@ pub struct Tracking {
     pub left: Hand,
     pub right: Hand,
     pub trackers: TrackerPoses,
+    /// How far apart the eyes are, in metres.
+    pub eye_distance: f32,
     pub game_should_stop: bool,
 }
 
@@ -42,6 +44,7 @@ impl Tracking {
             left: Hand::MISSING,
             right: Hand::MISSING,
             trackers: TrackerPoses::NONE,
+            eye_distance: EYE_DISTANCE,
             game_should_stop: false,
         }
     }

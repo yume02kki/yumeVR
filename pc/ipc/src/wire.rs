@@ -8,9 +8,10 @@ use yume_common::{
 
 pub(crate) const REQUEST_SIZE: usize = 128;
 pub(crate) const TRACKING_ANSWER_SIZE: usize =
-    (3 + TRACKER_COUNT) * TRACKED_POSE_SIZE + 2 * INPUT_SIZE + 1;
+    (3 + TRACKER_COUNT) * TRACKED_POSE_SIZE + 2 * INPUT_SIZE + EYE_DISTANCE_SIZE + 1;
 
 const POSE_SIZE: usize = 28;
+const EYE_DISTANCE_SIZE: usize = 4;
 const TRACKED_POSE_SIZE: usize = 1 + POSE_SIZE;
 const INPUT_SIZE: usize = 20;
 const TRACKING: u8 = 1;
@@ -431,6 +432,7 @@ pub(crate) fn tracking_answer(tracking: &Tracking) -> [u8; TRACKING_ANSWER_SIZE]
     for role in TrackerRole::ALL {
         writer.put_tracked_pose(tracking.trackers.of(role));
     }
+    writer.put(&tracking.eye_distance.to_le_bytes());
     writer.put(&[tracking.game_should_stop as u8]);
     let mut bytes = [0; TRACKING_ANSWER_SIZE];
     bytes.copy_from_slice(&writer.bytes);
@@ -448,9 +450,11 @@ pub(crate) fn read_tracking_answer(bytes: &[u8; TRACKING_ANSWER_SIZE]) -> Option
     for role in TrackerRole::ALL {
         trackers.set(role, reader.tracked_pose()?);
     }
+    let eye_distance = reader.f32();
     let game_should_stop = reader.u8() != 0;
     Some(Tracking {
         trackers,
+        eye_distance,
         game_should_stop,
         head,
         left: Hand {
@@ -543,6 +547,7 @@ mod tests {
                 input: ControllerState::RELEASED,
             },
             trackers: waist_only(),
+            eye_distance: 0.052,
             game_should_stop: true,
         };
 
@@ -552,10 +557,15 @@ mod tests {
     }
 
     #[test]
-    fn tracking_of_nothing_is_all_zeros() {
+    fn tracking_of_nothing_is_all_zeros_but_the_eye_distance() {
         let bytes = tracking_answer(&Tracking::NOTHING);
+        let eye_distance_at = TRACKING_ANSWER_SIZE - 1 - EYE_DISTANCE_SIZE;
 
-        assert_eq!(bytes, [0; TRACKING_ANSWER_SIZE]);
+        assert_eq!(
+            bytes[..eye_distance_at],
+            [0; TRACKING_ANSWER_SIZE][..eye_distance_at]
+        );
+        assert_eq!(bytes[TRACKING_ANSWER_SIZE - 1], 0);
         assert_eq!(read_tracking_answer(&bytes), Some(Tracking::NOTHING));
     }
 

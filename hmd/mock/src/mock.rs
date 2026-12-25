@@ -6,7 +6,9 @@ use yume_audio::{AudioError, Sound};
 use yume_common::{ControllerState, HmdTime, Rotation};
 use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
 use yume_pairing::{HmdSide, Pin, StoredKey};
-use yume_protocol::{DeviceStatus, Message, PoseMessage, Received, VideoReport};
+use yume_protocol::{
+    Arrival, DeviceStatus, FrameNumbers, Message, PoseMessage, Received, VideoReport,
+};
 use yume_video::{Decoder, Picture, VideoError};
 
 const NANOS_BETWEEN_POSES: u64 = 1_000_000_000 / POSES_PER_SECOND;
@@ -28,10 +30,10 @@ pub struct Mock {
     decoder: Decoder,
     poses_sent: u64,
     first_pose_time: Option<HmdTime>,
-    newest_frame_counter: Option<u32>,
+    frame_numbers: FrameNumbers,
     newest_picture: Option<Picture>,
     frames_since_the_report: u16,
-    frames_lost_at_the_last_report: u64,
+    frames_lost_since_the_report: u16,
     pictures_shown: u64,
     broken_frames: u64,
     vibrations: u64,
@@ -66,10 +68,10 @@ impl Mock {
             decoder: Decoder::new().map_err(MockError::Video)?,
             poses_sent: 0,
             first_pose_time: None,
-            newest_frame_counter: None,
+            frame_numbers: FrameNumbers::default(),
             newest_picture: None,
             frames_since_the_report: 0,
-            frames_lost_at_the_last_report: 0,
+            frames_lost_since_the_report: 0,
             pictures_shown: 0,
             broken_frames: 0,
             vibrations: 0,
@@ -88,7 +90,7 @@ impl Mock {
 
     pub fn step(&mut self, now: HmdTime) -> Result<(), NetError> {
         if !self.is_connected(now) {
-            self.newest_frame_counter = None;
+            self.frame_numbers = FrameNumbers::default();
         }
         self.receive_everything(now)?;
         self.keep_pairing_going(now)?;
@@ -261,12 +263,11 @@ impl Mock {
         let Message::VideoFrame(frame) = received.message else {
             return;
         };
-        if let Some(newest_counter) = self.newest_frame_counter
-            && received.counter <= newest_counter
-        {
+        let Arrival::Next { frames_lost } = self.frame_numbers.take(frame.number) else {
             return;
-        }
-        self.newest_frame_counter = Some(received.counter);
+        };
+        let lost = u16::try_from(frames_lost).unwrap_or(u16::MAX);
+        self.frames_lost_since_the_report = self.frames_lost_since_the_report.saturating_add(lost);
         self.frames_since_the_report = self.frames_since_the_report.saturating_add(1);
         match self.decoder.decode(&frame.h264) {
             Ok(Some(picture)) => {
@@ -293,6 +294,7 @@ impl Mock {
             head_battery: Some(82),
             left_battery: Some(64),
             right_battery: Some(71),
+            eye_distance: Some(630),
             name: String::from("yume-mock"),
         };
         let message = Message::DeviceStatus(status);
@@ -301,13 +303,11 @@ impl Mock {
 
     /// Like a real HMD, it asks for a whole picture after a frame was lost on the way.
     fn send_video_report(&mut self, now: HmdTime) -> Result<(), NetError> {
-        let lost_so_far = self.connection.incomplete_messages();
-        let newly_lost = lost_so_far.saturating_sub(self.frames_lost_at_the_last_report);
-        self.frames_lost_at_the_last_report = lost_so_far;
+        let frames_lost = std::mem::take(&mut self.frames_lost_since_the_report);
         let report = VideoReport {
             frames_received: std::mem::take(&mut self.frames_since_the_report),
-            frames_lost: u16::try_from(newly_lost).unwrap_or(u16::MAX),
-            wants_a_whole_picture: newly_lost > 0,
+            frames_lost,
+            wants_a_whole_picture: frames_lost > 0,
         };
         let message = Message::VideoReport(report);
         self.connection.send(&message, now.as_nanos())
@@ -433,6 +433,7 @@ mod tests {
     fn video_message(encoder: &mut Encoder, frame_number: usize) -> Message {
         let encoded = encoder.encode(&moving_picture(frame_number)).unwrap();
         Message::VideoFrame(VideoFrame {
+            number: frame_number as u32,
             head_pose: Pose::IDENTITY,
             h264: encoded.h264,
         })

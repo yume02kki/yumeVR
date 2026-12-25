@@ -3,9 +3,7 @@ use crate::look;
 use crate::matrix::Matrix;
 use crate::page::{self, Facts, Page, Press};
 use crate::words::Fonts;
-use yume_common::{
-    ControllerState, EYE_DISTANCE, Eye, FieldOfView, Pose, Position, Rotation, field_of_view,
-};
+use yume_common::{ControllerState, Eye, FieldOfView, Pose, Position, Rotation, field_of_view};
 
 const TRIGGER_PULLED: f32 = 0.5;
 const NEAREST_DRAWN: f32 = 0.05;
@@ -299,14 +297,15 @@ impl Overlay {
         Some(&self.canvas)
     }
 
-    pub fn quads_for_each_eye(&self, head: Pose) -> Vec<Vec<Quad>> {
+    /// `eye_distance` is how far apart the eyes are, in metres.
+    pub fn quads_for_each_eye(&self, head: Pose, eye_distance: f32) -> Vec<Vec<Quad>> {
         if self.shown <= 0.0 {
             return Vec::new();
         }
         let mut eyes = Vec::new();
         let sides = [
-            (Eye::Left, -EYE_DISTANCE / 2.0),
-            (Eye::Right, EYE_DISTANCE / 2.0),
+            (Eye::Left, -eye_distance / 2.0),
+            (Eye::Right, eye_distance / 2.0),
         ];
         for (which, sideways) in sides {
             let eye = Pose {
@@ -388,6 +387,7 @@ fn ray(pointer: Pointer, eye: Position) -> Matrix {
 mod tests {
     use super::*;
 
+    const EYE_DISTANCE: f32 = 0.063;
     const SECOND: u64 = 1_000_000_000;
     /// The dimming comes first, then the menu.
     const MENU: usize = 1;
@@ -622,12 +622,12 @@ mod tests {
         let mut overlay = Overlay::new();
         overlay.step(&with_menu_down(), Facts::default());
         overlay.move_on(0);
-        assert!(overlay.quads_for_each_eye(HEAD).is_empty());
+        assert!(overlay.quads_for_each_eye(HEAD, EYE_DISTANCE).is_empty());
 
         overlay.move_on(SECOND / 10);
-        let halfway = overlay.quads_for_each_eye(HEAD);
+        let halfway = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
         overlay.move_on(SECOND);
-        let open = overlay.quads_for_each_eye(HEAD);
+        let open = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
 
         assert_eq!(halfway[0][0].color, DIM_COLOR);
         assert_eq!(halfway[0][0].dot[0], DIM * 0.5);
@@ -648,24 +648,28 @@ mod tests {
         overlay.close();
 
         overlay.move_on(SECOND + SECOND / 10);
-        let fading = overlay.quads_for_each_eye(HEAD);
+        let fading = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
         overlay.move_on(2 * SECOND);
 
         assert!(!overlay.is_open());
         assert_eq!(fading[0][MENU].color[0], 0.5);
-        assert!(overlay.quads_for_each_eye(HEAD).is_empty());
+        assert!(overlay.quads_for_each_eye(HEAD, EYE_DISTANCE).is_empty());
     }
 
     #[test]
     fn a_closed_menu_draws_nothing() {
-        assert!(Overlay::new().quads_for_each_eye(HEAD).is_empty());
+        assert!(
+            Overlay::new()
+                .quads_for_each_eye(HEAD, EYE_DISTANCE)
+                .is_empty()
+        );
     }
 
     #[test]
     fn the_middle_of_the_menu_lands_towards_the_nose_in_each_eye() {
         let overlay = opened();
 
-        let eyes = overlay.quads_for_each_eye(HEAD);
+        let eyes = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
 
         assert_eq!(eyes.len(), 2);
         let left = eyes[0][MENU].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
@@ -682,7 +686,7 @@ mod tests {
         let aimed = pointing_at(&overlay, Press::Recenter, 0.0);
         overlay.step(&aimed, Facts::default());
 
-        let eyes = overlay.quads_for_each_eye(HEAD);
+        let eyes = overlay.quads_for_each_eye(HEAD, EYE_DISTANCE);
 
         assert_eq!(eyes[0].len(), 3);
         assert!(eyes[0][MENU].dot[2] > 0.0);

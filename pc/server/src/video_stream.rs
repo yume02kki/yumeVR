@@ -52,6 +52,7 @@ pub struct VideoStream {
     next_frame_due: PcTime,
     newest_frame_made: Option<PcTime>,
     whole_picture_asked_for: Option<PcTime>,
+    frames_made: u32,
     status: VideoStatus,
 }
 
@@ -64,6 +65,7 @@ impl VideoStream {
             next_frame_due: PcTime::from_nanos(0),
             newest_frame_made: None,
             whole_picture_asked_for: None,
+            frames_made: 0,
             status: VideoStatus {
                 frames_sent: 0,
                 draw_nanos: 0,
@@ -190,7 +192,10 @@ impl VideoStream {
         self.status.encode_nanos = nanos_between(encode_started, Instant::now());
         self.plan_the_frame_after(now);
         self.newest_frame_made = Some(now);
+        let number = self.frames_made;
+        self.frames_made = self.frames_made.wrapping_add(1);
         VideoFrame {
+            number,
             head_pose: head,
             h264: encoded.h264,
         }

@@ -45,5 +45,5 @@ pub use pose_message::PoseMessage;
 pub use ready::{READY_SIZE, Ready};
 pub use vibration::{VIBRATION_SIZE, Vibration};
 pub use video_format::VideoFormat;
-pub use video_frame::VideoFrame;
+pub use video_frame::{Arrival, FrameNumbers, VideoFrame};
 pub use video_report::VideoReport;

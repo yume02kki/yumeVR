@@ -150,6 +150,7 @@ mod tests {
 
     fn video_frame(fill: u8) -> Message {
         Message::VideoFrame(VideoFrame {
+            number: 0,
             head_pose: Pose::IDENTITY,
             h264: vec![fill; 3000],
         })

@@ -57,8 +57,9 @@ mod tests {
 
     fn video_frame_with_body_of(body_length: usize) -> Message {
         Message::VideoFrame(VideoFrame {
+            number: 0,
             head_pose: Pose::IDENTITY,
-            h264: vec![7; body_length - 28],
+            h264: vec![7; body_length - 32],
         })
     }
 

@@ -126,8 +126,11 @@ A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres
 
 | Field | Size |
 |---|---|
+| The frame's number | 4 bytes |
 | Head pose the frame was drawn for | 28 bytes |
 | H.264 data | the rest |
+
+The number of a frame is one more than the number of the frame before it. A jump tells the HMD how many frames never came. A frame whose number is not above the newest one came too late and is dropped. A number 900 or more below the newest one means the PC started counting again, and the HMD follows it.
 
 It's one wide picture with both eyes side by side. The PC sends a complete picture (a keyframe) about once a second.
 
@@ -178,14 +181,17 @@ Every picture is squeezed like this, the test picture too. `yume_common::Squeeze
 
 **Bye**, 1 byte: the reason.
 
-**Device status**, 3 to 67 bytes. The HMD sends it about once a second.
+**Device status**, 5 to 69 bytes. The HMD sends it about once a second.
 
 | Field | Size |
 |---|---|
 | Battery of the head, the left controller and the right controller | 1 byte each |
+| Distance between the eyes, in tenths of a millimetre | 2 bytes |
 | The HMD's name, as UTF-8 text | the rest, at most 64 bytes |
 
 A battery is 0 to 100 percent, or 255 when the HMD doesn't know it. A PC that never gets this message shows no battery and no name.
+
+The distance between the eyes is how far apart the HMD's lenses are set: 630 is 63 mm. It is 0 when the HMD doesn't know it. The PC draws the two eyes this far apart. It uses 63 mm until it is told, and when the distance is not between 50 and 80 mm. The lenses can be moved while the HMD is worn, so the PC follows every new value.
 
 **Video report**, 5 bytes. The HMD sends it about five times a second, and more often while it waits for a complete picture.
 
@@ -195,7 +201,7 @@ A battery is 0 to 100 percent, or 255 when the HMD doesn't know it. A PC that ne
 | Video frames lost since the last report | 2 bytes |
 | Flags | 1 byte |
 
-- A frame counts as lost when a newer one starts to arrive before all of its chunks came.
+- A frame counts as lost when the numbers of the frames that came jump over it. That covers a frame of which only some chunks came and a frame of which none came.
 - Bit 0 of the flags asks for a complete picture. The other bits are unused and always 0.
 - The PC lowers the video's bitrate after a report with lost frames, and raises it slowly while nothing is lost.
 - The PC answers a request with a complete picture, but not more often than every 150 ms. A PC that never gets this message keeps its full bitrate.

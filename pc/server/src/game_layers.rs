@@ -1,4 +1,4 @@
-use yume_common::{EYE_DISTANCE, Eye, Pose, Position, Rotation, field_of_view};
+use yume_common::{Eye, Pose, Position, Rotation, field_of_view};
 use yume_compositor::{GameLayer, LayerBlend, SourceView, SwapchainKey};
 use yume_ipc::{FrameLayer, FrameView, LayerAlpha, LayerPlace, SeenBy};
 use yume_overlay::Matrix;
@@ -21,11 +21,16 @@ pub fn source_view(game: u64, view: &FrameView) -> SourceView {
     }
 }
 
-pub fn layers_for_each_eye(game: u64, layers: &[FrameLayer]) -> [Vec<GameLayer>; 2] {
+/// `eye_distance` is how far apart the eyes are, in metres.
+pub fn layers_for_each_eye(
+    game: u64,
+    layers: &[FrameLayer],
+    eye_distance: f32,
+) -> [Vec<GameLayer>; 2] {
     let mut eyes = [Vec::new(), Vec::new()];
     for layer in layers {
         for (index, eye) in EYES.iter().enumerate() {
-            let Some(picture_from_quad) = picture_from_quad(layer.place, *eye) else {
+            let Some(picture_from_quad) = picture_from_quad(layer.place, *eye, eye_distance) else {
                 continue;
             };
             eyes[index].push(GameLayer {
@@ -46,7 +51,7 @@ fn blend_of(alpha: LayerAlpha) -> LayerBlend {
     }
 }
 
-fn picture_from_quad(place: LayerPlace, eye: Eye) -> Option<Matrix> {
+fn picture_from_quad(place: LayerPlace, eye: Eye, eye_distance: f32) -> Option<Matrix> {
     match place {
         LayerPlace::WholeEye(shown_to) => {
             if shown_to != eye {
@@ -64,7 +69,7 @@ fn picture_from_quad(place: LayerPlace, eye: Eye) -> Option<Matrix> {
                 return None;
             }
             let lens = Matrix::eye_picture(field_of_view(eye), NEAREST_DRAWN);
-            let eye_from_head = Matrix::from_pose(eye_in_the_head(eye).backwards());
+            let eye_from_head = Matrix::from_pose(eye_in_the_head(eye, eye_distance).backwards());
             let head_from_quad =
                 Matrix::from_pose(seen_from_the_head).after(Matrix::stretch(width, height));
             Some(lens.after(eye_from_head).after(head_from_quad))
@@ -72,10 +77,10 @@ fn picture_from_quad(place: LayerPlace, eye: Eye) -> Option<Matrix> {
     }
 }
 
-fn eye_in_the_head(eye: Eye) -> Pose {
+fn eye_in_the_head(eye: Eye, eye_distance: f32) -> Pose {
     let sideways = match eye {
-        Eye::Left => -EYE_DISTANCE / 2.0,
-        Eye::Right => EYE_DISTANCE / 2.0,
+        Eye::Left => -eye_distance / 2.0,
+        Eye::Right => eye_distance / 2.0,
     };
     Pose {
         position: Position {
@@ -90,6 +95,7 @@ fn eye_in_the_head(eye: Eye) -> Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yume_common::EYE_DISTANCE;
 
     const VIEW: FrameView = FrameView {
         swapchain: 7,
@@ -133,7 +139,7 @@ mod tests {
             place: LayerPlace::WholeEye(Eye::Right),
         };
 
-        let [left, right] = layers_for_each_eye(3, &[layer]);
+        let [left, right] = layers_for_each_eye(3, &[layer], EYE_DISTANCE);
 
         assert!(left.is_empty());
         assert_eq!(right.len(), 1);
@@ -150,7 +156,7 @@ mod tests {
 
     #[test]
     fn a_sign_ahead_lands_towards_the_nose_in_both_eyes() {
-        let [left, right] = layers_for_each_eye(1, &[sign(-2.0, SeenBy::BothEyes)]);
+        let [left, right] = layers_for_each_eye(1, &[sign(-2.0, SeenBy::BothEyes)], EYE_DISTANCE);
 
         let in_left = on_the_picture(&left[0], [0.0, 0.0, 0.0, 1.0]);
         let in_right = on_the_picture(&right[0], [0.0, 0.0, 0.0, 1.0]);
@@ -166,7 +172,7 @@ mod tests {
     fn a_sign_for_one_eye_is_not_drawn_in_the_other() {
         let layers = [sign(-2.0, SeenBy::OneEye(Eye::Left))];
 
-        let [left, right] = layers_for_each_eye(1, &layers);
+        let [left, right] = layers_for_each_eye(1, &layers, EYE_DISTANCE);
 
         assert_eq!(left.len(), 1);
         assert!(right.is_empty());
@@ -176,7 +182,7 @@ mod tests {
     fn layers_keep_the_order_the_game_gave_them() {
         let layers = [sign(-2.0, SeenBy::BothEyes), sign(-1.0, SeenBy::BothEyes)];
 
-        let [left, _] = layers_for_each_eye(1, &layers);
+        let [left, _] = layers_for_each_eye(1, &layers, EYE_DISTANCE);
 
         let far = on_the_picture(&left[0], [0.5, 0.0, 0.0, 1.0]);
         let near = on_the_picture(&left[1], [0.5, 0.0, 0.0, 1.0]);

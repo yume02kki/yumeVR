@@ -146,6 +146,7 @@ fn pose_matches_its_saved_packet() {
 #[test]
 fn video_frame_matches_its_saved_packet() {
     let frame = VideoFrame {
+        number: 7,
         head_pose: HEAD_POSE,
         h264: vec![0, 0, 0, 1, 103, 66, 0, 31],
     };

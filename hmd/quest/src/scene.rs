@@ -11,9 +11,10 @@ use crate::movement::movement_for_the_pc;
 use crate::pc::{Pc, PcStatus};
 use crate::ray::{Ray, RayPainter};
 use crate::window::Window;
-use glam::Mat4;
+use glam::{Mat4, vec3};
 use glow::HasContext;
 use std::error::Error;
+use yume_common::{eye_distance_from, eye_distance_in_tenths_of_a_millimetre};
 
 pub struct Scene {
     pc: Pc,
@@ -68,6 +69,7 @@ impl Scene {
             eprintln!("can't show the game: {error}");
         }
         let head = place_of(frame.eyes[0].pose);
+        self.use_the_eye_distance(frame);
         self.window
             .open_or_close(self.menu.is_open(), head, frame.seconds);
         self.window.drag(&frame.pointers, head, frame.seconds);
@@ -104,6 +106,17 @@ impl Scene {
         self.window.show(gl, self.menu.svg())?;
         self.window.paint(gl, &hits, frame.seconds)?;
         Ok(())
+    }
+
+    /// The lenses can be moved while the HMD is worn, so the distance is measured every frame.
+    /// It is rounded the way it is sent, so the PC and this app use the very same number.
+    fn use_the_eye_distance(&mut self, frame: &Frame) {
+        let [left, right] = [frame.eyes[0].pose.position, frame.eyes[1].pose.position];
+        let apart = vec3(right.x - left.x, right.y - left.y, right.z - left.z).length();
+        let tenths = eye_distance_in_tenths_of_a_millimetre(apart);
+        let eye_distance = eye_distance_from(Some(tenths));
+        self.pc.tell_eye_distance(eye_distance);
+        self.game.use_eye_distance(eye_distance);
     }
 
     fn talk_to_the_pc(&mut self, hmd: &Hmd, frame: &Frame) {

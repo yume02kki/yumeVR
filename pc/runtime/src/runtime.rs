@@ -62,8 +62,6 @@ pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 4] = [
     xr::ReferenceSpaceType::LOCAL_FLOOR,
 ];
 
-pub use yume_common::EYE_DISTANCE;
-
 const ROTATION_LENGTH_TOLERANCE: f32 = 0.01;
 const UNTIMED_BUZZ_MILLIS: u16 = 20;
 const NANOS_PER_MILLI: i64 = 1_000_000;
@@ -143,6 +141,10 @@ impl Instance {
             found.origin = Origin::Device(device);
         }
         Ok(found)
+    }
+
+    fn eye_distance(&self) -> f32 {
+        self.tracking.eye_distance
     }
 
     fn poses(&self) -> Poses {
@@ -801,8 +803,9 @@ impl Runtime {
         }
         let base = instance.space(base)?;
         let poses = instance.poses();
-        let left = locate(&eye_space(-EYE_DISTANCE / 2.0), &base, &poses);
-        let right = locate(&eye_space(EYE_DISTANCE / 2.0), &base, &poses);
+        let half = instance.eye_distance() / 2.0;
+        let left = locate(&eye_space(-half), &base, &poses);
+        let right = locate(&eye_space(half), &base, &poses);
         match (left, right) {
             (Some(left), Some(right)) => Ok(Some([left, right])),
             _ => Ok(None),
@@ -1174,7 +1177,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::Duration;
-    use yume_common::Eye;
+    use yume_common::{EYE_DISTANCE, Eye};
     use yume_common::{Pose, Position, Rotation};
     use yume_ipc::{IpcServer, LayerAlpha, SeenBy};
 

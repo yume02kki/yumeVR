@@ -49,6 +49,8 @@ pub struct GamePicture {
     shader: Shader,
     screens: Vec<GameScreen>,
     shown: Option<Shown>,
+    /// How far apart the PC drew the eyes, in metres.
+    eye_distance: f32,
 }
 
 struct Shown {
@@ -92,7 +94,13 @@ impl GamePicture {
             )?,
             screens,
             shown: None,
+            eye_distance: EYE_DISTANCE,
         })
+    }
+
+    /// The PC draws the eyes as far apart as the HMD told it, so the same distance is used here.
+    pub fn use_eye_distance(&mut self, eye_distance: f32) {
+        self.eye_distance = eye_distance;
     }
 
     pub fn is_showing(&self) -> bool {
@@ -193,7 +201,7 @@ impl GamePicture {
                 angle_up: sees.up,
                 angle_down: sees.down,
             };
-            let from_head = Mat4::from_translation(vec3(side * EYE_DISTANCE / 2.0, 0.0, 0.0));
+            let from_head = Mat4::from_translation(vec3(side * self.eye_distance / 2.0, 0.0, 0.0));
             eyes.push(screen.picture(pose_of(head * from_head), seen));
         }
         Some(eyes)

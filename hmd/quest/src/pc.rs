@@ -6,11 +6,12 @@ use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use yume_common::Pose;
+use yume_common::{Pose, eye_distance_in_tenths_of_a_millimetre};
 use yume_net::{Connection, DEFAULT_UDP_PORT, NetError, SILENCE_LIMIT_NANOS};
 use yume_pairing::{HmdSide, Pin, StoredKey, random_bytes, read_keys, write_keys};
 use yume_protocol::{
-    DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame, VideoReport,
+    Arrival, DeviceStatus, FrameNumbers, Message, PoseMessage, Received, Vibration, VideoFrame,
+    VideoReport,
 };
 
 const KEY_FILE: &str = "paired_pc";
@@ -62,8 +63,11 @@ pub struct Pc {
     last_video_report_nanos: Option<u64>,
     frames_since_the_report: u16,
     frames_lost_since_the_report: u16,
-    /// A frame is lost when a newer one starts to arrive before all of its packets came.
-    frames_lost_at_the_last_look: u64,
+    frame_numbers: FrameNumbers,
+    /// Frames that never came whole, which the scene has not been told about yet.
+    frames_lost_to_tell: u64,
+    /// How far apart the lenses are set, in metres.
+    eye_distance: Option<f32>,
     wants_a_whole_picture: bool,
 }
 
@@ -99,7 +103,9 @@ impl Pc {
             last_video_report_nanos: None,
             frames_since_the_report: 0,
             frames_lost_since_the_report: 0,
-            frames_lost_at_the_last_look: 0,
+            frame_numbers: FrameNumbers::default(),
+            frames_lost_to_tell: 0,
+            eye_distance: None,
             wants_a_whole_picture: false,
         })
     }
@@ -157,13 +163,16 @@ impl Pc {
 
     /// How many frames were lost on the way since this was last asked.
     pub fn take_frames_lost(&mut self) -> u64 {
-        let lost_so_far = self.connection.incomplete_messages();
-        let newly_lost = lost_so_far.saturating_sub(self.frames_lost_at_the_last_look);
-        self.frames_lost_at_the_last_look = lost_so_far;
+        let newly_lost = std::mem::take(&mut self.frames_lost_to_tell);
         let counted = u16::try_from(newly_lost).unwrap_or(u16::MAX);
         self.frames_lost_since_the_report =
             self.frames_lost_since_the_report.saturating_add(counted);
         newly_lost
+    }
+
+    /// The PC draws the two eyes this far apart, in metres.
+    pub fn tell_eye_distance(&mut self, eye_distance: f32) {
+        self.eye_distance = Some(eye_distance);
     }
 
     /// A frame builds on the one before it, so after a lost one only a whole picture looks right.
@@ -238,6 +247,11 @@ impl Pc {
         match received.message {
             Message::Vibration(vibration) => self.vibrations.push(vibration),
             Message::VideoFrame(frame) => {
+                // The numbers of the frames show when one never came, or came too late.
+                let Arrival::Next { frames_lost } = self.frame_numbers.take(frame.number) else {
+                    return Ok(());
+                };
+                self.frames_lost_to_tell += u64::from(frames_lost);
                 self.frames_this_second += 1;
                 self.frames_since_the_report = self.frames_since_the_report.saturating_add(1);
                 self.video_frames.push((received.counter, frame));
@@ -317,6 +331,9 @@ impl Pc {
             head_battery: None,
             left_battery: None,
             right_battery: None,
+            eye_distance: self
+                .eye_distance
+                .map(eye_distance_in_tenths_of_a_millimetre),
             name: self.hmd_name.clone(),
         };
         self.connection.send(&Message::DeviceStatus(status), now)

@@ -612,6 +612,7 @@ mod tests {
         squeezing.grip = 1.0;
         let tracking = Tracking {
             game_should_stop: false,
+            eye_distance: 0.063,
             head: head_at_x(0.5),
             left: Hand::MISSING,
             right: Hand {
