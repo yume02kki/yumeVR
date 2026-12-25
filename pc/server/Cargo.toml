@@ -1,0 +1,9 @@
+[package]
+name = "yume-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+yume-common = { path = "../../shared/common" }
+yume-protocol = { path = "../../shared/protocol" }
+yume-net = { path = "../../shared/net" }

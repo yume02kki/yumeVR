@@ -164,6 +164,15 @@ name = "yume-common"
 version = "0.1.0"
 
 [[package]]
+name = "yume-mock"
+version = "0.1.0"
+dependencies = [
+ "yume-common",
+ "yume-net",
+ "yume-protocol",
+]
+
+[[package]]
 name = "yume-net"
 version = "0.1.0"
 dependencies = [
@@ -176,6 +185,15 @@ name = "yume-protocol"
 version = "0.1.0"
 dependencies = [
  "yume-common",
+]
+
+[[package]]
+name = "yume-server"
+version = "0.1.0"
+dependencies = [
+ "yume-common",
+ "yume-net",
+ "yume-protocol",
 ]
 
 [[package]]
