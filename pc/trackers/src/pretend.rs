@@ -5,7 +5,7 @@ const FOOT_HEIGHT: f32 = 0.05;
 const FOOT_TO_THE_SIDE: f32 = 0.12;
 
 pub fn body_under(head: Pose) -> TrackerPoses {
-    let turn = turn_to_the_left(head.rotation);
+    let turn = head.rotation.turn_to_the_left();
     let rotation = Rotation {
         x: 0.0,
         y: (turn / 2.0).sin(),
@@ -35,13 +35,6 @@ pub fn body_under(head: Pose) -> TrackerPoses {
     poses.set(TrackerRole::LeftFoot, Some(foot(-FOOT_TO_THE_SIDE)));
     poses.set(TrackerRole::RightFoot, Some(foot(FOOT_TO_THE_SIDE)));
     poses
-}
-
-fn turn_to_the_left(rotation: Rotation) -> f32 {
-    let Rotation { x, y, z, w } = rotation;
-    let sideways = 2.0 * (x * z + w * y);
-    let forwards = 1.0 - 2.0 * (x * x + y * y);
-    sideways.atan2(forwards)
 }
 
 #[cfg(test)]

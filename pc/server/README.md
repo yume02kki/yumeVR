@@ -48,3 +48,25 @@ never paired still connects, unsealed. The window's menu has the same switch and
 `pretend-trackers` gives games three pretend trackers that hang under the head: waist, left foot
 and right foot. It is for testing a game's full body tracking without hardware. Real Vive
 trackers are not built, see `pc/trackers/README.md`.
+
+## The menu in VR
+
+Pressing the menu button on a controller opens the yumeVR menu over the game, 1.5 m in front of
+you. Point a controller at a button and pull the trigger. Pressing the menu button again closes it.
+
+- While it is open, games get no buttons, sticks or triggers. They still get where the head and
+  hands are, so the game keeps drawing.
+- The menu button itself is never passed on to games.
+- **Recenter** makes the place where you stand and the way you look the middle of the play space.
+- **Mute mic** stops playing the HMD's mic into `yumeVR-microphone`.
+- **Quit the game** asks the game to stop, the way OpenXR lets a runtime ask. A game may take a
+  moment, or ignore it.
+- **Plugins** shows a row for each running plugin, with the buttons it asked for.
+
+The menu is drawn on the PC, into the frame, so it works with every HMD and with `yume-mock`.
+It needs Vulkan. If Vulkan did not start, the button does nothing you can see.
+
+## Plugins
+
+Every program in `~/.config/yumevr/plugins/` is started as a plugin. `docs/plugins.md` says how
+to write one. `~/.config/yumevr/plugins_off` lists the ones that are switched off.

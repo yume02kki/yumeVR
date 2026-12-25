@@ -516,6 +516,7 @@ mod tests {
         let mut squeezing = ControllerState::RELEASED;
         squeezing.grip = 1.0;
         let tracking = Tracking {
+            game_should_stop: false,
             head: head_at_x(0.5),
             left: Hand::MISSING,
             right: Hand {

@@ -22,6 +22,7 @@ pub struct Tracking {
     pub left: Hand,
     pub right: Hand,
     pub trackers: TrackerPoses,
+    pub game_should_stop: bool,
 }
 
 impl Hand {
@@ -40,6 +41,7 @@ impl Tracking {
             left: Hand::MISSING,
             right: Hand::MISSING,
             trackers: TrackerPoses::NONE,
+            game_should_stop: false,
         }
     }
 

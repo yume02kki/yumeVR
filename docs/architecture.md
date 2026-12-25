@@ -2,7 +2,7 @@
 
 A map of the codebase. Read this before picking up any other issue.
 
-A game gives its picture to our **runtime**. The runtime passes it to the **server**, a separate program, which flattens it, compresses it and sends it over Wi-Fi, together with the PC's sound. The **HMD** shows it and sends back movement, buttons and mic sound. Until the Quest app exists, the **mock** stands in for the HMD.
+A game gives its picture to our **runtime**. The runtime passes it to the **server**, a separate program, which flattens it, draws the menu over it, compresses it and sends it over Wi-Fi, together with the PC's sound. The **HMD** shows it and sends back movement, buttons and mic sound. Until the Quest app exists, the **mock** stands in for the HMD.
 
 ```mermaid
 flowchart LR
@@ -11,6 +11,8 @@ flowchart LR
   end
   subgraph pc["Server process: yume-server, or yume-app with its window"]
     C[yume-compositor] --> V[yume-video]
+    O[yume-overlay] --> C
+    P[yume-plugins]
     A[yume-audio]
     N[yume-net]
     V --> N
@@ -18,6 +20,7 @@ flowchart LR
   end
   R <-- yume-ipc --> C
   N <-- "Wi-Fi: yume-protocol" --> H["yume-mock, later yume-quest"]
+  P <-- "lines of text" --> X[Plugin processes]
 ```
 
 | Module | Its one job | May use |
@@ -28,7 +31,9 @@ flowchart LR
 | `yume-net` | Sends those bytes over the network | common, protocol, pairing |
 | `yume-ipc` | Links the runtime inside a game to the server | common |
 | `yume-runtime` | The OpenXR library games load | common, ipc |
-| `yume-compositor` | Merges the game's images into one frame | common |
+| `yume-compositor` | Merges the game's images into one frame and draws the menu over them | common |
+| `yume-overlay` | The menu over a game: what it shows, where it hangs, what you point at | common |
+| `yume-plugins` | Runs plugins and adds up the changes they ask for | common |
 | `yume-trackers` | Knows where the body trackers are | common |
 | `yume-video` | Encoding and decoding | common |
 | `yume-audio` | Turns sound into Opus and back | none |
@@ -42,12 +47,15 @@ Four programs connect the modules:
 | `yume-mock` | A pretend HMD for testing | common, protocol, net, video, audio, pairing |
 | `yume-quest` | The real HMD app | common, protocol, net, pairing |
 
+A plugin is a fifth kind of program. It uses no module at all: it only reads and writes lines of text, as `docs/plugins.md` says. `plugins/playspace-mover` is the example.
+
 Folders in the repo:
 
 ```
 shared/    common, protocol, net, video, audio, pairing
-pc/        ipc, runtime, server, compositor, trackers, app
+pc/        ipc, runtime, server, compositor, overlay, plugins, trackers, app
 hmd/       quest, mock
+plugins/   playspace-mover
 docs/
 ```
 

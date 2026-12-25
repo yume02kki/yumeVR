@@ -177,6 +177,7 @@ mod tests {
 
     fn both_hands(left: ControllerState, right: ControllerState) -> Tracking {
         Tracking {
+            game_should_stop: false,
             head: Some(Pose::IDENTITY),
             left: Hand {
                 pose: Some(Pose::IDENTITY),

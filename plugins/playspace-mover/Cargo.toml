@@ -1,0 +1,10 @@
+[package]
+name = "yume-playspace-mover"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "playspace-mover"
+path = "src/main.rs"
+
+[dependencies]

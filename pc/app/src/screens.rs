@@ -7,7 +7,7 @@ use eframe::egui::{Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::net::UdpSocket;
 use yume_common::TrackerRole;
 use yume_net::DEFAULT_UDP_PORT;
-use yume_server::Report;
+use yume_server::{PluginState, Report};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TITLE_FROM_PANEL_TOP: f32 = 46.0;
@@ -26,7 +26,10 @@ const PIN_BOX_WIDTH: f32 = 56.0;
 const PIN_BOX_HEIGHT: f32 = 68.0;
 const PIN_BOX_GAP: f32 = 12.0;
 const MENU_WIDTH: f32 = 350.0;
-const MENU_ROW_HEIGHT: f32 = 30.0;
+const MENU_ROW_HEIGHT: f32 = 28.0;
+const PLUGIN_ROW_HEIGHT: f32 = 36.0;
+const PLUGIN_ROW_GAP: f32 = 6.0;
+const MOST_PLUGINS_SHOWN: usize = 3;
 
 pub fn pc_address() -> String {
     let found = UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
@@ -427,6 +430,14 @@ pub fn menu(ui: &Ui, shown: &Shown) -> Wish {
         Some(report) if report.encodes_on_the_card => "Graphics card",
         _ => "Processor",
     };
+    let plugins_running = match &shown.report {
+        Some(report) => {
+            let running =
+                |plugin: &&yume_server::PluginStatus| plugin.state == PluginState::Running;
+            report.plugins.iter().filter(running).count()
+        }
+        None => 0,
+    };
     let (only_paired, paired_hmds) = match &shown.report {
         Some(report) => (report.pairing.required, report.pairing.paired_hmds),
         None => (false, 0),
@@ -441,6 +452,11 @@ pub fn menu(ui: &Ui, shown: &Shown) -> Wish {
             words: "Pair a tracker",
             hint: String::from("Vive"),
             wish: Some(Wish::Show(Screen::PairTracker)),
+        },
+        MenuRow {
+            words: "Plugins",
+            hint: format!("{plugins_running} running"),
+            wish: Some(Wish::Show(Screen::Plugins)),
         },
         not_built("Room setup"),
         MenuRow {
@@ -519,6 +535,67 @@ fn menu_row(ui: &Ui, area: Rect, row: MenuRow) -> Option<Wish> {
         true => row.wish,
         false => None,
     }
+}
+
+pub fn plugins(ui: &Ui, shown: &Shown) -> Wish {
+    heading(
+        ui,
+        "Plugins",
+        "Small tools that change where you and your devices are.",
+    );
+    let mut wish = Wish::Nothing;
+    let mut top = panel().top() + CONTENT_FROM_PANEL_TOP - 8.0;
+    let left = panel().center().x - ROW_WIDTH / 2.0;
+    let listed = match &shown.report {
+        Some(report) => report.plugins.as_slice(),
+        None => &[],
+    };
+    if listed.is_empty() {
+        text_in_the_middle(
+            ui,
+            pos2(panel().center().x, top + 30.0),
+            "Put plugin programs in ~/.config/yumevr/plugins.",
+            look::regular(13.0),
+            look::TEXT_CAPTION,
+        );
+    }
+    for plugin in listed.iter().take(MOST_PLUGINS_SHOWN) {
+        let area = Rect::from_min_size(pos2(left, top), vec2(ROW_WIDTH, PLUGIN_ROW_HEIGHT));
+        let response = clickable(ui, area, &plugin.name);
+        let fill = match response.hovered() {
+            true => look::BUTTON_QUIET_LIT,
+            false => look::TILE,
+        };
+        ui.painter().rect_filled(area, 0.0, fill);
+        let (state, is_on) = match plugin.state {
+            PluginState::Running => ("On", true),
+            PluginState::Off => ("Off", false),
+            PluginState::NotAnswering => ("Not answering", true),
+            PluginState::Stopped => ("Stopped", false),
+        };
+        text(
+            ui,
+            pos2(left + 16.0, top + 9.0),
+            &plugin.name,
+            look::semibold(14.0),
+            look::TEXT,
+        );
+        text_ending_at(
+            ui,
+            pos2(area.right() - 16.0, top + 10.0),
+            state,
+            look::regular(13.0),
+            look::TEXT_STATUS,
+        );
+        if response.clicked() {
+            wish = Wish::Tell(Command::SwitchPlugin(plugin.name.clone(), !is_on));
+        }
+        top += PLUGIN_ROW_HEIGHT + PLUGIN_ROW_GAP;
+    }
+    if main_button(ui, "Back to devices") {
+        wish = Wish::Show(Screen::Status);
+    }
+    wish
 }
 
 pub fn pair_tracker(ui: &Ui) -> Wish {

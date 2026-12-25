@@ -21,7 +21,7 @@ const WINDOW_REFRESH_NANOS: u64 = 1_000_000_000 / 90;
 fn main() {
     let Some(pc_address) = pc_address_from_arguments() else {
         println!(
-            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm] [mic.wav] [muted] [pair]"
+            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm] [mic.wav] [muted] [pair] [still]"
         );
         return;
     };
@@ -49,6 +49,7 @@ fn main() {
         }
     }
     mock.set_muted(std::env::args().any(|argument| argument == "muted"));
+    mock.stand_still(std::env::args().any(|argument| argument == "still"));
     if std::env::args().any(|argument| argument == PAIR) {
         mock.talk_only_sealed(hmd_side_from_the_key_file());
     }
@@ -100,6 +101,7 @@ fn pc_address_from_arguments() -> Option<SocketAddr> {
         !argument.ends_with(".ppm")
             && !argument.ends_with(".wav")
             && argument != "muted"
+            && argument != "still"
             && argument != PAIR
     };
     let address = match std::env::args().skip(1).find(is_an_address) {
@@ -128,7 +130,7 @@ fn run(mut mock: Mock, picture_path: Option<String>) {
         }
         if now.nanos_since(last_refresh) >= WINDOW_REFRESH_NANOS {
             last_refresh = now;
-            if !refresh_window(&mut window, &mock) {
+            if !refresh_window(&mut window, &mut mock) {
                 return;
             }
         }
@@ -181,13 +183,14 @@ fn open_window() -> Option<PictureWindow> {
     }
 }
 
-fn refresh_window(window: &mut Option<PictureWindow>, mock: &Mock) -> bool {
+fn refresh_window(window: &mut Option<PictureWindow>, mock: &mut Mock) -> bool {
     let Some(open_window) = window else {
         return true;
     };
     if open_window.wants_to_close() {
         return false;
     }
+    mock.hold_keys(open_window.held_keys());
     if let Err(error) = open_window.show(mock.newest_picture()) {
         println!("the window stopped working: {error}");
         *window = None;

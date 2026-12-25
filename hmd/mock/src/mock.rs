@@ -3,7 +3,7 @@ use crate::movement::{
 };
 use crate::sound::MockSound;
 use yume_audio::{AudioError, Sound};
-use yume_common::{ControllerState, HmdTime};
+use yume_common::{ControllerState, HmdTime, Rotation};
 use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
 use yume_pairing::{HmdSide, Pin, StoredKey};
 use yume_protocol::{DeviceStatus, Message, PoseMessage, Received};
@@ -32,6 +32,17 @@ pub struct Mock {
     pictures_shown: u64,
     broken_frames: u64,
     vibrations: u64,
+    keys: Keys,
+    stands_still: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Keys {
+    pub menu: bool,
+    pub trigger: bool,
+    pub stick_click: bool,
+    pub aim_to_the_left: f32,
+    pub aim_up: f32,
 }
 
 impl Mock {
@@ -51,7 +62,17 @@ impl Mock {
             pictures_shown: 0,
             broken_frames: 0,
             vibrations: 0,
+            keys: Keys::default(),
+            stands_still: false,
         })
+    }
+
+    pub fn hold_keys(&mut self, keys: Keys) {
+        self.keys = keys;
+    }
+
+    pub fn stand_still(&mut self, still: bool) {
+        self.stands_still = still;
     }
 
     pub fn step(&mut self, now: HmdTime) -> Result<(), NetError> {
@@ -267,14 +288,33 @@ impl Mock {
     }
 
     fn send_next_pose(&mut self, now: HmdTime) -> Result<(), NetError> {
+        let moved = match self.stands_still {
+            true => 0,
+            false => self.poses_sent,
+        };
+        let mut left_input = ControllerState::RELEASED;
+        left_input.menu_button = self.keys.menu;
         let mut right_input = ControllerState::RELEASED;
         right_input.grip = right_grip_at(self.poses_sent);
+        right_input.stick_click = self.keys.stick_click;
+        if self.keys.trigger {
+            right_input.trigger = 1.0;
+        }
+        let aim_up = Rotation {
+            x: (self.keys.aim_up / 2.0).sin(),
+            y: 0.0,
+            z: 0.0,
+            w: (self.keys.aim_up / 2.0).cos(),
+        };
+        let aim = Rotation::to_the_left(self.keys.aim_to_the_left).after(aim_up);
+        let mut right_hand = right_hand_pose_at(moved);
+        right_hand.rotation = right_hand.rotation.after(aim);
         let pose = PoseMessage {
-            left_input: ControllerState::RELEASED,
+            left_input,
             right_input,
-            head: Some(head_pose_at(self.poses_sent)),
-            left_controller: Some(left_hand_pose_at(self.poses_sent)),
-            right_controller: Some(right_hand_pose_at(self.poses_sent)),
+            head: Some(head_pose_at(moved)),
+            left_controller: Some(left_hand_pose_at(moved)),
+            right_controller: Some(right_hand),
         };
         self.connection.send(&Message::Pose(pose), now.as_nanos())?;
         if self.poses_sent.is_multiple_of(POSES_PER_SECOND) {
@@ -695,5 +735,43 @@ mod tests {
             asked_for_a_session |= matches!(received.message, Message::SessionStart(_));
         }
         assert!(asked_for_a_session);
+    }
+
+    #[test]
+    fn held_keys_are_sent_as_buttons_and_turn_the_right_hand() {
+        let (mut mock, mut pc) = mock_and_pc();
+        mock.stand_still(true);
+        mock.hold_keys(Keys {
+            menu: true,
+            trigger: true,
+            stick_click: true,
+            aim_to_the_left: 0.5,
+            aim_up: 0.0,
+        });
+
+        mock.step(at(0)).unwrap();
+
+        let received = pc.poll(0).unwrap().unwrap();
+        let Message::Pose(pose) = received.message else {
+            panic!("expected a pose");
+        };
+        assert!(pose.left_input.menu_button);
+        assert_eq!(pose.right_input.trigger, 1.0);
+        assert!(pose.right_input.stick_click);
+        let turned = pose.right_controller.unwrap().rotation.turn_to_the_left();
+        assert!((turned - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_mock_that_stands_still_keeps_sending_the_first_head_pose() {
+        let (mut mock, mut pc) = mock_and_pc();
+        mock.stand_still(true);
+
+        mock.step(at(0)).unwrap();
+        mock.step(at(1_000_000_000)).unwrap();
+
+        let heads = heads_received_by(&mut pc);
+        assert!(heads.len() > 1);
+        assert!(heads.iter().all(|head| *head == heads[0]));
     }
 }

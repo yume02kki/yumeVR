@@ -11,6 +11,7 @@ const MIC_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub enum Screen {
     Status,
     PairTracker,
+    Plugins,
 }
 
 pub struct Shown {
@@ -147,6 +148,7 @@ impl eframe::App for App {
         let from_the_screen = match self.screen {
             Screen::Status => screens::status(ui, &shown),
             Screen::PairTracker => screens::pair_tracker(ui),
+            Screen::Plugins => screens::plugins(ui, &shown),
         };
         if let Wish::Nothing = wish {
             wish = from_the_screen;

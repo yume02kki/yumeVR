@@ -50,3 +50,10 @@ To try it without hardware, start the server with `pretend-trackers`.
 
 Not built: the `XrEventDataViveTrackerConnectedHTCX` event (a game learns about a new tracker
 from the interaction profile change instead), the other roles, and tracker buttons.
+
+## What the server keeps for itself
+
+The menu button never reaches a game: the server uses it to open the yumeVR menu, and while that
+menu is open the server reports every button, stick and trigger as released. When you choose
+"Quit the game" there, the server says so in its tracking answer and the runtime moves the
+session to `STOPPING`, as if the game had called `xrRequestExitSession`.

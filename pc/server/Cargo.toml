@@ -8,8 +8,11 @@ yume-common = { path = "../../shared/common" }
 yume-protocol = { path = "../../shared/protocol" }
 yume-pairing = { path = "../../shared/pairing" }
 yume-trackers = { path = "../trackers" }
+yume-overlay = { path = "../overlay" }
+yume-plugins = { path = "../plugins" }
 yume-net = { path = "../../shared/net" }
 yume-ipc = { path = "../ipc" }
 yume-compositor = { path = "../compositor" }
 yume-video = { path = "../../shared/video" }
 yume-audio = { path = "../../shared/audio" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

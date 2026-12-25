@@ -1,6 +1,8 @@
 use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use yume_common::Pose;
-use yume_compositor::{Compositor, CompositorError, SourceImages, SourceView, SwapchainKey};
+use yume_compositor::{
+    Compositor, CompositorError, OverlayQuad, SourceImages, SourceView, SwapchainKey,
+};
 use yume_ipc::{GameEvent, GameFrame};
 use yume_video::Picture;
 
@@ -22,7 +24,6 @@ pub enum Merged {
 
 pub struct GamePicture {
     pub merged: Merged,
-    pub head: Option<Pose>,
 }
 
 impl Games {
@@ -92,9 +93,23 @@ impl Games {
         }
     }
 
-    pub fn picture(&mut self) -> Option<GamePicture> {
-        let compositor = self.compositor.as_mut()?;
-        let newest = self.newest.as_ref()?;
+    pub fn newest_head(&self) -> Option<Pose> {
+        self.newest.as_ref()?.frame.head
+    }
+
+    pub fn set_overlay_picture(&mut self, width: usize, height: usize, rgba: &[u8]) {
+        let Some(compositor) = &mut self.compositor else {
+            return;
+        };
+        if let Err(error) = compositor.set_overlay_picture(width as u32, height as u32, rgba) {
+            println!("could not draw the menu: {error:?}");
+        }
+    }
+
+    fn newest_views(&self) -> Vec<SourceView> {
+        let Some(newest) = &self.newest else {
+            return Vec::new();
+        };
         let mut views = Vec::new();
         for view in &newest.frame.views {
             views.push(SourceView {
@@ -110,14 +125,22 @@ impl Games {
                 height: view.height,
             });
         }
-        let head = newest.frame.head;
+        views
+    }
+
+    pub fn picture(&mut self, overlay: &[Vec<OverlayQuad>]) -> Option<GamePicture> {
+        if self.newest.is_none() && overlay.is_empty() {
+            return None;
+        }
+        let views = self.newest_views();
+        let compositor = self.compositor.as_mut()?;
         let merged = if self.merges_for_the_encoder {
-            match compositor.merge_for_the_encoder(&views) {
+            match compositor.merge_for_the_encoder(&views, overlay) {
                 Ok(()) => Some(Merged::OnTheCard),
                 Err(error) => why_no_picture(error),
             }
         } else {
-            match compositor.merge(&views) {
+            match compositor.merge(&views, overlay) {
                 Ok(rgb) => picture_from(rgb),
                 Err(error) => why_no_picture(error),
             }
@@ -125,10 +148,7 @@ impl Games {
         if merged.is_none() {
             self.newest = None;
         }
-        Some(GamePicture {
-            merged: merged?,
-            head,
-        })
+        Some(GamePicture { merged: merged? })
     }
 
     fn add_swapchain(&mut self, key: SwapchainKey, source: SourceImages) {
@@ -208,7 +228,7 @@ mod tests {
         games.handle(frame_from(1, 7));
 
         assert!(!games.is_showing_a_game());
-        assert!(games.picture().is_none());
+        assert!(games.picture(&[]).is_none());
     }
 
     #[test]

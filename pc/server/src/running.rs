@@ -10,6 +10,7 @@ use yume_compositor::Compositor;
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, UdpLink};
 use yume_pairing::{Pin, config_file, read_keys, write_keys};
+use yume_plugins::{PluginStatus, Plugins};
 use yume_protocol::DeviceStatus;
 use yume_trackers::Trackers;
 use yume_video::{CardEncoder, CardPicture, VideoError};
@@ -24,6 +25,8 @@ pub struct Setup {
 
 const PAIRED_HMDS_FILE: &str = "paired_hmds";
 const ONLY_PAIRED_HMDS_FILE: &str = "only_paired_hmds";
+const PLUGINS_FOLDER: &str = "plugins";
+const PLUGINS_OFF_FILE: &str = "plugins_off";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
@@ -33,6 +36,9 @@ pub struct Report {
     pub left_hand_tracked: bool,
     pub right_hand_tracked: bool,
     pub trackers: TrackerPoses,
+    pub plugins: Vec<PluginStatus>,
+    pub menu_is_open: bool,
+    pub mic_is_muted: bool,
     pub games: usize,
     pub showing_a_game: bool,
     pub sound_works: bool,
@@ -62,6 +68,13 @@ impl RunningServer {
             println!("pretend trackers hang under the head: waist, left foot, right foot");
             server.use_trackers(Trackers::pretend());
         }
+        let plugins_folder = config_file(PLUGINS_FOLDER);
+        let plugins = Plugins::in_folder(&plugins_folder, &config_file(PLUGINS_OFF_FILE));
+        for plugin in plugins.statuses(0) {
+            println!("plugin {}: {:?}", plugin.name, plugin.state);
+        }
+        println!("plugins are the programs in {}", plugins_folder.display());
+        server.use_plugins(plugins);
         let encodes_on_the_card = show_games(&mut server, setup.software);
         let sound_works = use_sound_devices(&mut server);
         let socket_path = default_socket_path();
@@ -126,6 +139,11 @@ impl RunningServer {
         self.server.forget_every_hmd();
     }
 
+    pub fn switch_plugin(&mut self, name: &str, on: bool) {
+        let now = self.now();
+        self.server.switch_plugin(name, on, now);
+    }
+
     fn save_paired_hmds(&self) {
         let path = config_file(PAIRED_HMDS_FILE);
         if let Err(error) = write_keys(&path, self.server.paired_hmds()) {
@@ -146,6 +164,9 @@ impl RunningServer {
             left_hand_tracked: tracking.left.pose.is_some(),
             right_hand_tracked: tracking.right.pose.is_some(),
             trackers: tracking.trackers,
+            plugins: self.server.plugin_statuses(now),
+            menu_is_open: self.server.menu_is_open(),
+            mic_is_muted: self.server.mic_is_muted(),
             games: self.ipc.client_count(),
             showing_a_game: self.server.is_showing_a_game(),
             sound_works: self.sound_works,

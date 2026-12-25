@@ -18,6 +18,8 @@ yume-app [software] [pretend-trackers]
 - The ☰ menu opens the tracker screen and exits. "Only paired headsets" switches on and off
   whether an HMD that never paired may connect, and "Forget paired headsets" removes every key. Rows that say "Not built yet" do nothing.
 - **Pair tracker** only explains that Vive trackers are not supported yet (#36).
+- **Plugins** lists the programs in `~/.config/yumevr/plugins` and says whether each is on, off,
+  stopped or not answering. Click one to switch it on or off. See `docs/plugins.md`.
 
 The server runs in a second thread (`server_thread.rs`) and hands a `Report` to the window five
 times a second. The window is drawn with `egui`: every screen is in `screens.rs`, drawn at fixed

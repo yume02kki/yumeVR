@@ -274,7 +274,7 @@ mod tests {
         let black = Picture::new(WIDTH, HEIGHT, vec![0; WIDTH * HEIGHT * 3]).unwrap();
 
         for frame_number in 0..3 {
-            compositor.merge_for_the_encoder(&[]).unwrap();
+            compositor.merge_for_the_encoder(&[], &[]).unwrap();
             let now = at(frame_number * NANOS_BETWEEN_FRAMES);
             let frame = stream.encode_card_frame(Pose::IDENTITY, 0, now).unwrap();
             let decoded = decoder.decode(&frame.h264).unwrap().unwrap();

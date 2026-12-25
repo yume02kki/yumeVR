@@ -5,16 +5,21 @@ use crate::status::Status;
 use crate::video_stream::{VideoStream, nanos_between};
 use std::time::Instant;
 use yume_audio::AudioError;
-use yume_common::{PcTime, Pose};
-use yume_compositor::Compositor;
+use yume_common::{ControllerState, PcTime, Pose, Position, Rotation, TrackerPoses, TrackerRole};
+use yume_compositor::{Compositor, OverlayQuad};
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
 use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
+use yume_overlay::{Facts, Hands, Overlay, PluginPage, Press};
 use yume_pairing::{PcSide, Pin, StoredKey};
+use yume_plugins::{Changes, Device, PluginStatus, Plugins, Update};
 use yume_protocol::{
     Controller, DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame,
 };
 use yume_trackers::Trackers;
 use yume_video::{CardEncoder, VideoError};
+
+const ASK_THE_GAME_TO_STOP_FOR_NANOS: u64 = 1_000_000_000;
+const NANOS_PER_MILLI: u64 = 1_000_000;
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -39,6 +44,12 @@ pub struct Server {
     paired_hmds_changed: bool,
     session_started: Option<PcTime>,
     trackers: Trackers,
+    plugins: Plugins,
+    overlay: Overlay,
+    recenter: Pose,
+    mic_is_muted: bool,
+    pose_is_new: bool,
+    game_should_stop_until: Option<PcTime>,
     video: VideoStream,
     games: Games,
     sound: SoundStreams,
@@ -61,6 +72,12 @@ impl Server {
             paired_hmds_changed: false,
             session_started: None,
             trackers: Trackers::none(),
+            plugins: Plugins::none(),
+            overlay: Overlay::new(),
+            recenter: Pose::IDENTITY,
+            mic_is_muted: false,
+            pose_is_new: false,
+            game_should_stop_until: None,
             video: VideoStream::new().map_err(ServerError::Video)?,
             games: Games::new(None),
             sound: SoundStreams::new().map_err(ServerError::Audio)?,
@@ -148,25 +165,182 @@ impl Server {
         Ok(())
     }
 
+    pub fn use_plugins(&mut self, plugins: Plugins) {
+        self.plugins = plugins;
+    }
+
+    pub fn plugin_statuses(&self, now: PcTime) -> Vec<PluginStatus> {
+        self.plugins.statuses(now.as_nanos())
+    }
+
+    pub fn switch_plugin(&mut self, name: &str, on: bool, now: PcTime) {
+        self.plugins.switch(name, on, now.as_nanos());
+    }
+
+    pub fn menu_is_open(&self) -> bool {
+        self.overlay.is_open()
+    }
+
+    pub fn mic_is_muted(&self) -> bool {
+        self.mic_is_muted
+    }
+
+    fn pose_from_a_connected_hmd(&self, now: PcTime) -> Option<PoseMessage> {
+        match self.connection.is_connected(now.as_nanos()) {
+            true => self.newest_pose,
+            false => None,
+        }
+    }
+
+    fn space_change(&self, changes: &Changes) -> Pose {
+        self.recenter.moved_by(changes.space)
+    }
+
+    fn input_for_games(&self, input: ControllerState) -> ControllerState {
+        if self.overlay.is_open() {
+            return ControllerState::RELEASED;
+        }
+        ControllerState {
+            menu_button: false,
+            ..input
+        }
+    }
+
     pub fn tracking(&self, now: PcTime) -> Tracking {
-        let Some(pose) = self.newest_pose else {
+        let Some(pose) = self.pose_from_a_connected_hmd(now) else {
             return Tracking::NOTHING;
         };
-        if !self.connection.is_connected(now.as_nanos()) {
-            return Tracking::NOTHING;
+        let changes = self.plugins.changes(now.as_nanos());
+        let space = self.space_change(&changes);
+        let moved = |pose: Option<Pose>, device: Device| {
+            pose.map(|pose| pose.moved_by(changes.of(device)).moved_by(space))
+        };
+        let from_trackers = self.trackers.poses(pose.head);
+        let mut trackers = TrackerPoses::NONE;
+        let tracker_devices = [
+            (TrackerRole::Waist, Device::Waist),
+            (TrackerRole::LeftFoot, Device::LeftFoot),
+            (TrackerRole::RightFoot, Device::RightFoot),
+        ];
+        for (role, device) in tracker_devices {
+            trackers.set(role, moved(from_trackers.of(role), device));
         }
         Tracking {
-            head: pose.head,
+            head: pose.head.map(|head| head.moved_by(space)),
             left: Hand {
-                pose: pose.left_controller,
-                input: pose.left_input,
+                pose: moved(pose.left_controller, Device::Left),
+                input: self.input_for_games(pose.left_input),
             },
             right: Hand {
-                pose: pose.right_controller,
-                input: pose.right_input,
+                pose: moved(pose.right_controller, Device::Right),
+                input: self.input_for_games(pose.right_input),
             },
-            trackers: self.trackers.poses(pose.head),
+            trackers,
+            game_should_stop: matches!(self.game_should_stop_until, Some(until) if now < until),
         }
+    }
+
+    fn run_the_plugins_and_the_menu(&mut self, now: PcTime) {
+        self.plugins.listen();
+        let Some(pose) = self.pose_from_a_connected_hmd(now) else {
+            self.overlay.close();
+            return;
+        };
+        if self.pose_is_new {
+            self.pose_is_new = false;
+            let update = Update {
+                head: pose.head,
+                left: pose.left_controller,
+                right: pose.right_controller,
+                trackers: self.trackers.poses(pose.head),
+                left_input: pose.left_input,
+                right_input: pose.right_input,
+            };
+            self.plugins.tell(&update, now.as_nanos());
+        }
+        let hands = Hands {
+            head: pose.head,
+            left: pose.left_controller,
+            right: pose.right_controller,
+            left_input: pose.left_input,
+            right_input: pose.right_input,
+        };
+        let facts = self.facts_for_the_menu(now);
+        for press in self.overlay.step(&hands, facts) {
+            match press {
+                Press::Recenter => self.recenter_on(pose.head),
+                Press::SwitchTheMic => self.mic_is_muted = !self.mic_is_muted,
+                Press::QuitTheGame => {
+                    let until = now.as_nanos() + ASK_THE_GAME_TO_STOP_FOR_NANOS;
+                    self.game_should_stop_until = Some(PcTime::from_nanos(until));
+                }
+                Press::Plugin { plugin, button } => {
+                    self.plugins.press(plugin, button, now.as_nanos());
+                }
+                Press::BackToTheGame | Press::ShowPlugins | Press::ShowHome => {}
+            }
+        }
+    }
+
+    fn recenter_on(&mut self, head: Option<Pose>) {
+        let Some(head) = head else {
+            return;
+        };
+        let turn_back = Rotation::to_the_left(-head.rotation.turn_to_the_left());
+        let turned = turn_back.turn(head.position);
+        self.recenter = Pose {
+            position: Position {
+                x: -turned.x,
+                y: 0.0,
+                z: -turned.z,
+            },
+            rotation: turn_back,
+        };
+    }
+
+    fn facts_for_the_menu(&self, now: PcTime) -> Facts {
+        let mut facts = Facts {
+            time: chrono::Local::now().format("%H:%M").to_string(),
+            mic_is_muted: self.mic_is_muted,
+            a_game_is_running: self.games.is_showing_a_game(),
+            ..Facts::default()
+        };
+        if let Some(devices) = &self.device_status {
+            facts.head_battery = devices.head_battery;
+            facts.left_battery = devices.left_battery;
+            facts.right_battery = devices.right_battery;
+        }
+        if let Some(clock_check) = self.connection.clock_check() {
+            facts.round_trip_millis = Some((clock_check.round_trip_nanos / NANOS_PER_MILLI) as u32);
+        }
+        for (name, page) in self.plugins.pages(now.as_nanos()) {
+            facts.plugins.push(PluginPage {
+                name,
+                lines: page.lines,
+                buttons: page.buttons,
+            });
+        }
+        facts
+    }
+
+    fn menu_quads(&mut self, head: Pose) -> Vec<Vec<OverlayQuad>> {
+        if let Some(canvas) = self.overlay.take_new_picture() {
+            self.games
+                .set_overlay_picture(canvas.width, canvas.height, &canvas.rgba);
+        }
+        let mut eyes = Vec::new();
+        for quads in self.overlay.quads_for_each_eye(head) {
+            let mut eye = Vec::new();
+            for quad in quads {
+                eye.push(OverlayQuad {
+                    picture_from_quad: quad.picture_from_quad.as_numbers(),
+                    dot: quad.dot,
+                    color: quad.color,
+                });
+            }
+            eyes.push(eye);
+        }
+        eyes
     }
 
     fn send_vibration(&mut self, buzz: Buzz, now: PcTime) -> Result<(), ServerError> {
@@ -202,6 +376,7 @@ impl Server {
             self.device_status_counter = None;
         }
         self.receive_everything(now).map_err(ServerError::Net)?;
+        self.run_the_plugins_and_the_menu(now);
         self.keep_pairing_going(now).map_err(ServerError::Net)?;
         self.move_sound(now).map_err(ServerError::Net)?;
         self.send_video_if_due(now)
@@ -326,7 +501,9 @@ impl Server {
 
     fn handle_in_a_session(&mut self, received: Received) {
         if let Message::MicSound { opus } = received.message {
-            self.sound.add_mic_sound(opus, received.counter);
+            if !self.mic_is_muted {
+                self.sound.add_mic_sound(opus, received.counter);
+            }
             return;
         }
         if let Message::DeviceStatus(device_status) = received.message {
@@ -343,6 +520,7 @@ impl Server {
         }
         self.newest_pose = Some(pose);
         self.newest_pose_counter = Some(received.counter);
+        self.pose_is_new = true;
     }
 
     fn keep_device_status(&mut self, device_status: DeviceStatus, counter: u32) {
@@ -377,11 +555,17 @@ impl Server {
 
     fn next_frame(&mut self, head: Pose, now: PcTime) -> Result<VideoFrame, VideoError> {
         let draw_started = Instant::now();
-        let Some(from_game) = self.games.picture() else {
+        let changes = self.plugins.changes(now.as_nanos());
+        let back_to_the_room = self.space_change(&changes).backwards();
+        let game_head = match self.games.newest_head() {
+            Some(as_the_game_saw_it) => as_the_game_saw_it.moved_by(back_to_the_room),
+            None => head,
+        };
+        let menu = self.menu_quads(game_head);
+        let Some(from_game) = self.games.picture(&menu) else {
             return self.video.next_frame(head, now);
         };
         let draw_nanos = nanos_between(draw_started, Instant::now());
-        let game_head = from_game.head.unwrap_or(head);
         let picture = match from_game.merged {
             Merged::Bytes(picture) => picture,
             Merged::OnTheCard => {
@@ -974,5 +1158,195 @@ mod tests {
         server.step(at(0)).unwrap();
 
         assert_eq!(server.tracking(at(0)).trackers.count(), 0);
+    }
+
+    fn pose_with_buttons(left_input: ControllerState, right_input: ControllerState) -> Message {
+        Message::Pose(PoseMessage {
+            left_input,
+            right_input,
+            head: Some(Pose::IDENTITY),
+            left_controller: None,
+            right_controller: None,
+        })
+    }
+
+    fn menu_button_down() -> ControllerState {
+        ControllerState {
+            menu_button: true,
+            ..ControllerState::RELEASED
+        }
+    }
+
+    fn squeezing() -> ControllerState {
+        ControllerState {
+            grip: 1.0,
+            ..ControllerState::RELEASED
+        }
+    }
+
+    #[test]
+    fn the_menu_button_opens_the_menu_and_is_never_told_to_games() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        assert!(!server.menu_is_open());
+
+        send(
+            &mut hmd,
+            &pose_with_buttons(menu_button_down(), squeezing()),
+            1,
+        );
+        server.step(at(0)).unwrap();
+
+        assert!(server.menu_is_open());
+        assert_eq!(server.tracking(at(0)).left.input, ControllerState::RELEASED);
+    }
+
+    #[test]
+    fn games_see_no_buttons_while_the_menu_is_open_and_see_them_again_after() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        let released = ControllerState::RELEASED;
+        send(
+            &mut hmd,
+            &pose_with_buttons(menu_button_down(), released),
+            1,
+        );
+        server.step(at(0)).unwrap();
+
+        send(&mut hmd, &pose_with_buttons(released, squeezing()), 2);
+        server.step(at(1)).unwrap();
+        assert_eq!(server.tracking(at(1)).right.input, released);
+        send(
+            &mut hmd,
+            &pose_with_buttons(menu_button_down(), released),
+            3,
+        );
+        server.step(at(2)).unwrap();
+        send(&mut hmd, &pose_with_buttons(released, squeezing()), 4);
+        server.step(at(3)).unwrap();
+
+        assert!(!server.menu_is_open());
+        assert_eq!(server.tracking(at(3)).right.input.grip, 1.0);
+    }
+
+    #[test]
+    fn the_menu_closes_when_the_hmd_is_gone() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        let released = ControllerState::RELEASED;
+        send(
+            &mut hmd,
+            &pose_with_buttons(menu_button_down(), released),
+            1,
+        );
+        server.step(at(0)).unwrap();
+
+        server.step(at(4 * SECOND)).unwrap();
+
+        assert!(!server.menu_is_open());
+    }
+
+    #[test]
+    fn recentering_puts_the_head_over_the_middle_looking_ahead() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        let head = Pose {
+            position: Position {
+                x: 1.0,
+                y: 1.6,
+                z: 2.0,
+            },
+            rotation: Rotation::to_the_left(0.5),
+        };
+        let hand = Pose {
+            position: head.place(Position {
+                x: 0.2,
+                y: -0.3,
+                z: -0.4,
+            }),
+            rotation: head.rotation,
+        };
+        let pose = Message::Pose(PoseMessage {
+            left_input: ControllerState::RELEASED,
+            right_input: ControllerState::RELEASED,
+            head: Some(head),
+            left_controller: None,
+            right_controller: Some(hand),
+        });
+        send(&mut hmd, &pose, 1);
+        server.step(at(0)).unwrap();
+
+        server.recenter_on(Some(head));
+
+        let tracking = server.tracking(at(0));
+        let told_head = tracking.head.unwrap();
+        let told_hand = tracking.right.pose.unwrap().position;
+        assert!(told_head.position.x.abs() < 1e-5);
+        assert!((told_head.position.y - 1.6).abs() < 1e-5);
+        assert!(told_head.position.z.abs() < 1e-5);
+        assert!(told_head.rotation.turn_to_the_left().abs() < 1e-5);
+        assert!((told_hand.x - 0.2).abs() < 1e-5);
+        assert!((told_hand.y - 1.3).abs() < 1e-5);
+        assert!((told_hand.z + 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_muted_mic_is_not_played() {
+        let (mut server, mut hmd) = server_and_hmd();
+        let mut encoder = yume_audio::SoundEncoder::new(yume_audio::Channels::Mono).unwrap();
+        server.step(at(0)).unwrap();
+        server.mic_is_muted = true;
+
+        for piece_number in 0..5 {
+            let piece = yume_audio::tone_piece(yume_audio::Channels::Mono, 300.0, piece_number);
+            let opus = encoder.encode(&piece).unwrap();
+            hmd.send(&Message::MicSound { opus }, 0).unwrap();
+            server.step(at((piece_number + 1) * TEN_MILLIS)).unwrap();
+        }
+
+        let sound = server.status(at(5 * TEN_MILLIS)).sound;
+        assert_eq!(sound.mic_pieces_received, 0);
+    }
+
+    #[test]
+    fn a_game_is_asked_to_stop_for_one_second() {
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        send(&mut hmd, &pose_with_head_at_x(0.0), 1);
+        server.step(at(0)).unwrap();
+        assert!(!server.tracking(at(0)).game_should_stop);
+
+        let until = ASK_THE_GAME_TO_STOP_FOR_NANOS;
+        server.game_should_stop_until = Some(at(until));
+
+        assert!(server.tracking(at(until / 2)).game_should_stop);
+        assert!(!server.tracking(at(until)).game_should_stop);
+    }
+
+    #[test]
+    fn a_plugin_moves_what_games_are_told_but_not_what_the_status_says() {
+        let folder =
+            std::env::temp_dir().join(format!("yume-server-plugin-{}", std::process::id()));
+        let plugins_folder = folder.join("plugins");
+        std::fs::create_dir_all(&plugins_folder).unwrap();
+        let script = "#!/bin/sh\nwhile read word rest; do\n  if [ \"$word\" = frame ]; then echo \"space 1 0 0 0 0 0 1\"; echo \"device right 0 2 0 0 0 0 1\"; echo done; fi\ndone\n";
+        let program = plugins_folder.join("mover");
+        std::fs::write(&program, script).unwrap();
+        let may_run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, may_run).unwrap();
+        let (mut server, mut hmd) = server_and_raw_hmd_link();
+        server.use_plugins(Plugins::in_folder(&plugins_folder, &folder.join("off")));
+        send(&mut hmd, &pose_with_a_squeezing_right_hand(), 1);
+
+        let mut told = server.tracking(at(0));
+        for _ in 0..400 {
+            server.step(at(0)).unwrap();
+            told = server.tracking(at(0));
+            if told.head.is_some_and(|head| head.position.x == 1.0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(told.head.unwrap().position.x, 1.0);
+        assert_eq!(told.right.pose.unwrap().position.x, 1.25);
+        assert_eq!(told.right.pose.unwrap().position.y, 2.0);
+        assert_eq!(server.status(at(0)).head.unwrap().position.x, 0.0);
     }
 }

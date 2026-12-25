@@ -10,6 +10,7 @@ pub enum Command {
     TypePin(String),
     AllowOnlyPairedHmds(bool),
     ForgetEveryHmd,
+    SwitchPlugin(String, bool),
 }
 
 #[derive(Default)]
@@ -66,5 +67,6 @@ fn follow(running: &mut RunningServer, command: Command) {
         }
         Command::AllowOnlyPairedHmds(only_paired) => running.allow_only_paired_hmds(only_paired),
         Command::ForgetEveryHmd => running.forget_every_hmd(),
+        Command::SwitchPlugin(name, on) => running.switch_plugin(&name, on),
     }
 }

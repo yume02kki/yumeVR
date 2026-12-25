@@ -1,13 +1,17 @@
+use crate::mock::Keys;
 use minifb::{Key, ScaleMode, Window, WindowOptions};
 use yume_video::Picture;
 
 const WINDOW_WIDTH: usize = 1280;
 const WINDOW_HEIGHT: usize = 720;
+const AIM_STEP: f32 = 0.006;
 const NO_PICTURE_SIDE: usize = 2;
 const NO_PICTURE: [u32; NO_PICTURE_SIDE * NO_PICTURE_SIDE] = [0; NO_PICTURE_SIDE * NO_PICTURE_SIDE];
 
 pub struct PictureWindow {
     window: Window,
+    aim_to_the_left: f32,
+    aim_up: f32,
 }
 
 impl PictureWindow {
@@ -19,11 +23,32 @@ impl PictureWindow {
         };
         let mut window = Window::new("yume-mock", WINDOW_WIDTH, WINDOW_HEIGHT, options)?;
         window.set_target_fps(0);
-        Ok(PictureWindow { window })
+        Ok(PictureWindow {
+            window,
+            aim_to_the_left: 0.0,
+            aim_up: 0.0,
+        })
     }
 
     pub fn wants_to_close(&self) -> bool {
         !self.window.is_open() || self.window.is_key_down(Key::Escape)
+    }
+
+    pub fn held_keys(&mut self) -> Keys {
+        let steps = |more: Key, less: Key| {
+            let more = self.window.is_key_down(more) as i32;
+            let less = self.window.is_key_down(less) as i32;
+            (more - less) as f32 * AIM_STEP
+        };
+        self.aim_to_the_left += steps(Key::Left, Key::Right);
+        self.aim_up += steps(Key::Up, Key::Down);
+        Keys {
+            menu: self.window.is_key_down(Key::M),
+            trigger: self.window.is_key_down(Key::Space),
+            stick_click: self.window.is_key_down(Key::S),
+            aim_to_the_left: self.aim_to_the_left,
+            aim_up: self.aim_up,
+        }
     }
 
     pub fn show(&mut self, picture: Option<&Picture>) -> Result<(), minifb::Error> {

@@ -4,6 +4,7 @@
 //! used.
 
 use crate::layout::{Area, area_for_view, is_inside, without_alpha};
+use crate::overlay_pass::{OverlayPass, OverlayQuad, memory_type_in};
 use ash::vk;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
@@ -104,6 +105,7 @@ pub struct Compositor {
     frame_is_with_the_encoder: bool,
     readback: vk::Buffer,
     readback_memory: vk::DeviceMemory,
+    overlay: Option<OverlayPass>,
     swapchains: Vec<Imported>,
 }
 
@@ -179,10 +181,18 @@ impl Compositor {
             frame_is_with_the_encoder: false,
             readback: vk::Buffer::null(),
             readback_memory: vk::DeviceMemory::null(),
+            overlay: None,
             swapchains: Vec::new(),
         };
         compositor.create_frame()?;
         compositor.create_readback()?;
+        compositor.overlay = Some(OverlayPass::new(
+            &compositor.device,
+            compositor.memory_types(),
+            compositor.frame,
+            width,
+            height,
+        )?);
         Ok(compositor)
     }
 
@@ -236,13 +246,33 @@ impl Compositor {
         self.swapchains = kept;
     }
 
-    pub fn merge(&mut self, views: &[SourceView]) -> Result<Vec<u8>, CompositorError> {
-        self.merge_and_wait(views, Output::Bytes)?;
+    pub fn merge(
+        &mut self,
+        views: &[SourceView],
+        overlay: &[Vec<OverlayQuad>],
+    ) -> Result<Vec<u8>, CompositorError> {
+        self.merge_and_wait(views, overlay, Output::Bytes)?;
         self.read_frame()
     }
 
-    pub fn merge_for_the_encoder(&mut self, views: &[SourceView]) -> Result<(), CompositorError> {
-        self.merge_and_wait(views, Output::Encoder)
+    pub fn merge_for_the_encoder(
+        &mut self,
+        views: &[SourceView],
+        overlay: &[Vec<OverlayQuad>],
+    ) -> Result<(), CompositorError> {
+        self.merge_and_wait(views, overlay, Output::Encoder)
+    }
+
+    pub fn set_overlay_picture(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), CompositorError> {
+        let Some(overlay) = &mut self.overlay else {
+            return Err(CompositorError::NoGraphicsCard);
+        };
+        overlay.set_picture(&self.device, width, height, rgba)
     }
 
     pub fn share_frame(&self) -> Result<SharedFrame, CompositorError> {
@@ -271,6 +301,7 @@ impl Compositor {
     fn merge_and_wait(
         &mut self,
         views: &[SourceView],
+        overlay: &[Vec<OverlayQuad>],
         output: Output,
     ) -> Result<(), CompositorError> {
         let mut blits = Vec::new();
@@ -278,7 +309,7 @@ impl Compositor {
             let to = area_for_view(index as u32, views.len() as u32, self.width, self.height);
             blits.push(self.blit_for(view, to)?);
         }
-        self.record(&blits, output)?;
+        self.record(&blits, overlay, output)?;
         let command_list = [self.commands];
         let submit = vk::SubmitInfo::default().command_buffers(&command_list);
         unsafe {
@@ -321,7 +352,17 @@ impl Compositor {
         })
     }
 
-    fn record(&self, blits: &[Blit], output: Output) -> Result<(), CompositorError> {
+    fn record(
+        &mut self,
+        blits: &[Blit],
+        overlay: &[Vec<OverlayQuad>],
+        output: Output,
+    ) -> Result<(), CompositorError> {
+        let mut eyes = Vec::new();
+        for (eye, quads) in overlay.iter().enumerate() {
+            let area = area_for_view(eye as u32, overlay.len() as u32, self.width, self.height);
+            eyes.push((area, quads.as_slice()));
+        }
         let mut sources: Vec<vk::Image> = Vec::new();
         for blit in blits {
             if !sources.contains(&blit.image) {
@@ -377,6 +418,13 @@ impl Compositor {
                 );
             }
             self.change(&give_back_to_the_game);
+            if let Some(pass) = &mut self.overlay
+                && pass.has_a_picture()
+                && !eyes.is_empty()
+            {
+                pass.copy_new_picture(&self.device, self.commands);
+                pass.draw(&self.device, self.commands, &eyes);
+            }
             self.change(&[frame_to_read_from]);
             if output == Output::Bytes {
                 self.device.cmd_copy_image_to_buffer(
@@ -462,7 +510,8 @@ impl Compositor {
     fn create_frame(&mut self) -> Result<(), CompositorError> {
         let usage = vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::TRANSFER_DST
-            | vk::ImageUsageFlags::TRANSFER_SRC;
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::COLOR_ATTACHMENT;
         let mut shared_info = vk::ExternalMemoryImageCreateInfo::default()
             .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
         let image_info = image_info(self.width, self.height, RGBA_SRGB, usage)
@@ -527,23 +576,19 @@ impl Compositor {
         Ok(unsafe { self.device.allocate_memory(&memory_info, None) }?)
     }
 
+    fn memory_types(&self) -> vk::PhysicalDeviceMemoryProperties {
+        unsafe {
+            self.instance
+                .get_physical_device_memory_properties(self.physical_device)
+        }
+    }
+
     fn memory_type_for(
         &self,
         needs: vk::MemoryRequirements,
         wanted: vk::MemoryPropertyFlags,
     ) -> Option<u32> {
-        let memory = unsafe {
-            self.instance
-                .get_physical_device_memory_properties(self.physical_device)
-        };
-        for index in 0..memory.memory_type_count {
-            let is_allowed = needs.memory_type_bits & (1 << index) != 0;
-            let flags = memory.memory_types[index as usize].property_flags;
-            if is_allowed && flags.contains(wanted) {
-                return Some(index);
-            }
-        }
-        None
+        memory_type_in(&self.memory_types(), needs, wanted)
     }
 
     fn import(&self, imported: &mut Imported, source: SourceImages) -> Result<(), CompositorError> {
@@ -588,6 +633,9 @@ impl Drop for Compositor {
         }
         unsafe {
             let _ = self.device.device_wait_idle();
+            if let Some(overlay) = &mut self.overlay {
+                overlay.destroy(&self.device);
+            }
             self.device.destroy_buffer(self.readback, None);
             self.device.free_memory(self.readback_memory, None);
             self.device.destroy_image(self.frame, None);

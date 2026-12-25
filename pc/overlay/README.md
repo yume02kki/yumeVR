@@ -1,0 +1,25 @@
+# yume-overlay
+
+The menu that opens over a game when you press the menu button.
+
+It decides three things and touches no graphics card:
+
+- **What the menu shows.** `Overlay::step` takes the controllers and the facts to show (time,
+  batteries, round trip, plugins) and draws the menu into plain bytes, 1200 by 800, in the look of
+  the yumeVR design sheet. `take_new_picture` gives the picture out when it changed.
+- **Where it hangs.** It opens 1.5 m in front of you and then stays there in the room.
+  `quads_for_each_eye` gives, for a head position, where the menu and the pointing ray land in
+  each eye's picture.
+- **What you point at.** A ray from a controller lights up the button it hits, and pulling the
+  trigger presses it. `step` returns the presses the server has to act on.
+
+The compositor puts the picture into the frame. The server acts on the presses.
+
+To look at the menu without an HMD:
+
+```
+cargo run -p yume-overlay --example picture menu.ppm
+cargo run -p yume-overlay --example picture plugins.ppm plugins
+```
+
+Text is drawn with the `fontdue` crate from the Figtree files in `pc/app/fonts`.

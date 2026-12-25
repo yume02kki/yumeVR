@@ -1,0 +1,42 @@
+use crate::canvas::Color;
+
+pub const WIDTH: usize = 1200;
+pub const HEIGHT: usize = 800;
+pub const METRES_PER_PIXEL: f32 = 0.0011;
+pub const DISTANCE_FROM_YOU: f32 = 1.5;
+pub const BELOW_YOUR_EYES: f32 = 0.1;
+
+pub const WINDOW_RADIUS: f32 = 28.0;
+pub const EDGE_LINE: f32 = 2.0;
+pub const WINDOW_SIDE: f32 = 44.0;
+pub const WINDOW_TOP: f32 = 108.0;
+pub const PANEL_SIDE: f32 = 140.0;
+pub const PANEL_WIDTH: f32 = 920.0;
+pub const PANEL_HEIGHT: f32 = 620.0;
+pub const PANEL_LINE: f32 = 6.0;
+pub const BUTTON_HEIGHT: f32 = 76.0;
+pub const BUTTON_HEIGHT_ALONE: f32 = 68.0;
+pub const BUTTON_MAIN_WIDTH: f32 = 380.0;
+pub const BUTTON_QUIET_WIDTH: f32 = 260.0;
+pub const GAP_BUTTONS: f32 = 20.0;
+pub const GAP_ROWS: f32 = 16.0;
+pub const ROW_INSET: f32 = 28.0;
+pub const NUMBER_WIDTH: f32 = 210.0;
+pub const NUMBER_HEIGHT: f32 = 150.0;
+pub const DOT_RADIUS: f32 = 7.0;
+
+pub const WINDOW: Color = Color::rgb(0x15, 0x16, 0x1d);
+pub const WINDOW_EDGE: Color = Color::rgb(0x58, 0x57, 0x56);
+pub const PANEL: Color = Color::rgb(0x25, 0x28, 0x37);
+pub const TILE: Color = Color::rgb(0x30, 0x34, 0x4a);
+pub const BUTTON_QUIET: Color = Color::rgb(0x3a, 0x3f, 0x58);
+pub const BUTTON_QUIET_LIT: Color = Color::rgb(0x4a, 0x50, 0x70);
+pub const ACCENT: Color = Color::rgb(0xae, 0xbc, 0xff);
+pub const ACCENT_LIT: Color = Color::rgb(0xbd, 0xcc, 0xff);
+pub const INK: Color = Color::rgb(0x17, 0x1a, 0x2b);
+pub const INK_LIT: Color = Color::rgb(0x30, 0x35, 0x4f);
+pub const TEXT: Color = Color::rgb(0xf3, 0xf1, 0xea);
+pub const TEXT_CAPTION: Color = Color::rgb(0xc3, 0xc6, 0xd4);
+pub const TEXT_LINE: Color = Color::rgb(0xb9, 0xbc, 0xcb);
+pub const TEXT_CORNER: Color = Color::rgb(0xa9, 0xac, 0xbd);
+pub const TEXT_VERSION: Color = Color::rgb(0x9a, 0x9e, 0xb0);

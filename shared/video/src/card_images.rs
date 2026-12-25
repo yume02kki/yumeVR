@@ -15,7 +15,8 @@ pub(crate) fn source_info(width: u32, height: u32) -> vk::ImageCreateInfo<'stati
     let size = vk::Extent2D { width, height };
     let usage = vk::ImageUsageFlags::SAMPLED
         | vk::ImageUsageFlags::TRANSFER_SRC
-        | vk::ImageUsageFlags::TRANSFER_DST;
+        | vk::ImageUsageFlags::TRANSFER_DST
+        | vk::ImageUsageFlags::COLOR_ATTACHMENT;
     plain_image_info(size, vk::Format::R8G8B8A8_SRGB, usage)
         .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
 }

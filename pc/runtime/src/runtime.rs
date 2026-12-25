@@ -40,8 +40,7 @@ pub const MAX_LAYERS: u32 = 16;
 pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 2] =
     [xr::ReferenceSpaceType::VIEW, xr::ReferenceSpaceType::LOCAL];
 
-pub const EYE_DISTANCE: f32 = 0.063;
-pub const HALF_FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_4;
+pub use yume_common::{EYE_DISTANCE, HALF_FIELD_OF_VIEW};
 
 const ROTATION_LENGTH_TOLERANCE: f32 = 0.01;
 const UNTIMED_BUZZ_MILLIS: u16 = 20;
@@ -242,6 +241,25 @@ impl Instance {
                 self.server_is_answering = false;
             }
         }
+        if self.tracking.game_should_stop {
+            self.ask_the_game_to_stop();
+        }
+    }
+
+    fn ask_the_game_to_stop(&mut self) {
+        let is_focused = match &self.session {
+            Some(session) => session.running && session.state == xr::SessionState::FOCUSED,
+            None => false,
+        };
+        if !is_focused {
+            return;
+        }
+        log("the menu asked the game to stop");
+        self.move_session_through(&[
+            xr::SessionState::VISIBLE,
+            xr::SessionState::SYNCHRONIZED,
+            xr::SessionState::STOPPING,
+        ]);
     }
 
     fn running_session(&mut self, session: u64) -> Result<&mut Session, xr::Result> {
@@ -1650,6 +1668,39 @@ mod tests {
                 [xr::SessionState::IDLE, xr::SessionState::EXITING]
             );
         });
+    }
+
+    #[test]
+    fn a_server_that_says_stop_moves_the_session_to_stopping() {
+        let socket_path = unused_socket_path();
+        let mut server = IpcServer::listen(&socket_path).unwrap();
+        let running = std::thread::spawn(move || {
+            let mut runtime = Runtime::new(socket_path);
+            let (instance, session) = begin_session(&mut runtime);
+            polled_states(&mut runtime, instance);
+            runtime.update_head(session).unwrap();
+            let after_the_first = polled_states(&mut runtime, instance);
+            runtime.update_head(session).unwrap();
+            let after_the_second = polled_states(&mut runtime, instance);
+            (after_the_first, after_the_second)
+        });
+        let mut stop = Tracking::head_only(Some(Pose::IDENTITY));
+        stop.game_should_stop = true;
+        while !running.is_finished() {
+            server.answer_requests(&stop);
+            sleep(Duration::from_millis(1));
+        }
+
+        let (after_the_first, after_the_second) = running.join().unwrap();
+        assert_eq!(
+            after_the_first,
+            [
+                xr::SessionState::VISIBLE,
+                xr::SessionState::SYNCHRONIZED,
+                xr::SessionState::STOPPING
+            ]
+        );
+        assert!(after_the_second.is_empty());
     }
 
     #[test]
