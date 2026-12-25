@@ -2,7 +2,7 @@
 
 A plugin is a small program that reads where the HMD, the controllers and the trackers are, and
 says how to move them before games see them. A playspace mover and a space calibrator are both
-plugins of this kind. `plugins/playspace-mover` is a full example in about 80 lines.
+plugins of this kind. `plugins/playspace-mover` is a full example in about 110 lines.
 
 A plugin can be written in any language. yumeVR starts it, writes lines of text to its standard
 input and reads lines of text from its standard output. It needs no library.
