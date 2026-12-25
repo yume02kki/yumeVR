@@ -66,6 +66,9 @@ light blinks blue. The light turns green when the tracker is paired.
 
 By hand it is `yume-lighthouse --pair-device`.
 
+The program ends when its input closes, so it never outlives the window. Run by hand with its
+input redirected, it needs an input that stays open, such as `sleep 60 | yume-lighthouse`.
+
 ## Trying it without trackers
 
 Everything after the program's name is handed to libsurvive, so its pretend tracker works:

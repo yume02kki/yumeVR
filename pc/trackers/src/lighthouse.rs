@@ -27,7 +27,9 @@ impl Lighthouse {
         if pairs {
             command.arg(PAIR_WITH_FREE_DONGLES);
         }
-        let mut program = command.stdout(Stdio::piped()).spawn()?;
+        // The program ends when its input closes, and that happens when we are gone.
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut program = command.spawn()?;
         let Some(output) = program.stdout.take() else {
             let _ = program.kill();
             let _ = program.wait();

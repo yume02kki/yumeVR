@@ -1,13 +1,15 @@
 //! Prints where the Vive trackers are, one line for each new position. yume-server starts this
 //! program and reads the lines. libsurvive does the tracking, and README.md says how to get it.
+//! It ends when its input closes, so it never outlives the program that started it.
 
 mod survive;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use survive::{Survive, TrackerPose};
 
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
+    end_when_the_input_closes();
     let Some(mut survive) = Survive::start(&arguments) else {
         eprintln!("yume-lighthouse: libsurvive did not start");
         return;
@@ -21,6 +23,16 @@ fn main() {
             }
         }
     }
+}
+
+/// yume-server holds the other end of our input. When yume-server is gone, however it went, the
+/// input closes. Staying on would keep the trackers from the next yume-server.
+fn end_when_the_input_closes() {
+    std::thread::spawn(|| {
+        let mut never_used = Vec::new();
+        let _ = io::stdin().lock().read_to_end(&mut never_used);
+        std::process::exit(0);
+    });
 }
 
 /// libsurvive counts z as up and writes a rotation as w x y z. yumeVR counts y as up, with -z
