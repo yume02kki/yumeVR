@@ -22,4 +22,8 @@ The server runs in a second thread (`server_thread.rs`) and hands a `Report` to 
 times a second. The window is drawn with `egui`: every screen is in `screens.rs`, drawn at fixed
 places to match the design, with colors and fonts from `look.rs`.
 
-The font is Nunito, in `fonts/`, under the licence in `fonts/OFL.txt`.
+It looks like the menu in the HMD: the same colors, the same font and the same kinds of boxes,
+from the yumeVR design sheet. `look.rs` holds those values under the sheet's names. Sizes are
+smaller than in the HMD, because a desktop window is read from closer by.
+
+The font is Figtree, in `fonts/`, under the licence in `fonts/OFL.txt`.

@@ -1,7 +1,6 @@
-use crate::look;
 use crate::screens;
 use crate::server_thread::{Command, SharedWithWindow, locked};
-use eframe::egui::{self, Ui, ViewportCommand, vec2};
+use eframe::egui::{self, Ui, ViewportCommand};
 use std::time::{Duration, Instant};
 use yume_server::Report;
 
@@ -39,7 +38,6 @@ pub struct App {
     shared: SharedWithWindow,
     screen: Screen,
     menu_is_open: bool,
-    height: f32,
     mic_pieces_at_last_check: u64,
     last_mic_check: Instant,
     mic_is_heard: bool,
@@ -53,7 +51,6 @@ impl App {
             shared,
             screen: Screen::Status,
             menu_is_open: false,
-            height: look::STATUS_HEIGHT,
             mic_pieces_at_last_check: 0,
             last_mic_check: Instant::now(),
             mic_is_heard: false,
@@ -135,29 +132,21 @@ impl App {
             Wish::Tell(command) => locked(&self.shared).commands.push(command),
         }
     }
-
-    fn fit_the_window(&mut self, ui: &Ui) {
-        let tall = self.menu_is_open || self.screen == Screen::PairTracker;
-        let wanted = match tall {
-            true => look::TALL_HEIGHT,
-            false => look::STATUS_HEIGHT,
-        };
-        if wanted != self.height {
-            self.height = wanted;
-            ui.send_viewport_cmd(ViewportCommand::InnerSize(vec2(look::WIDTH, wanted)));
-        }
-    }
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let shown = self.what_to_show();
         self.read_the_pin(ui, &shown);
         screens::background(ui);
-        let mut wish = screens::title_bar(ui, self.menu_is_open);
+        let mut wish = screens::window_top(ui, self.menu_is_open);
         let from_the_screen = match self.screen {
-            Screen::Status => screens::status(ui, &shown, self.height),
-            Screen::PairTracker => screens::pair_tracker(ui, self.height),
+            Screen::Status => screens::status(ui, &shown),
+            Screen::PairTracker => screens::pair_tracker(ui),
         };
         if let Wish::Nothing = wish {
             wish = from_the_screen;
@@ -169,7 +158,6 @@ impl eframe::App for App {
             }
         }
         self.grant(wish, ui);
-        self.fit_the_window(ui);
         ui.request_repaint_after(REDRAW_INTERVAL);
     }
 }

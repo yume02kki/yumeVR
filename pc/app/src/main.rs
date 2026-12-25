@@ -22,7 +22,8 @@ fn main() {
     let shared = server_thread::start(setup);
     let viewport = egui::ViewportBuilder::default()
         .with_title("yumeVR")
-        .with_inner_size([look::WIDTH, look::STATUS_HEIGHT])
+        .with_inner_size([look::WIDTH, look::HEIGHT])
+        .with_transparent(true)
         .with_decorations(false)
         .with_resizable(false);
     let options = eframe::NativeOptions {
