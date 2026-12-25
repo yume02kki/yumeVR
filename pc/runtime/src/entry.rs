@@ -3,9 +3,9 @@
 
 use crate::frames::{Begun, FRAME_PERIOD_NANOS};
 use crate::runtime::{
-    API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, MAX_LAYERS, MAX_SWAPCHAIN_HEIGHT,
-    MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION, Runtime, SYSTEM_NAME,
-    VULKAN_EXTENSION,
+    API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
+    MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION,
+    Runtime, SYSTEM_NAME, VULKAN_EXTENSION,
 };
 use crate::text::{copy_into, read_from};
 use crate::unsupported::{Stub, stub_for};
@@ -149,6 +149,8 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
         "xrGetSystemProperties" => get_system_properties as *const (),
+        "xrLocateSpace" => locate_space as *const (),
+        "xrLocateViews" => locate_views as *const (),
         "xrPollEvent" => poll_event as *const (),
         "xrBeginSession" => begin_session as *const (),
         "xrEndSession" => end_session as *const (),
@@ -859,6 +861,9 @@ unsafe extern "system" fn wait_frame(
         Err(error) => return error,
     };
     sleep_until(next_frame.timing.wake_at_nanos);
+    if let Err(error) = runtime().update_head(session.into_raw()) {
+        return error;
+    }
     frame_state.predicted_display_time = xr::Time::from_nanos(next_frame.timing.display_at_nanos);
     frame_state.predicted_display_period = xr::Duration::from_nanos(FRAME_PERIOD_NANOS);
     frame_state.should_render = next_frame.should_render.into();
@@ -892,6 +897,82 @@ unsafe extern "system" fn end_frame(
     };
     let blend_mode = end_info.environment_blend_mode;
     result_of(runtime().end_frame(session.into_raw(), blend_mode))
+}
+
+unsafe extern "system" fn locate_space(
+    space: xr::Space,
+    base_space: xr::Space,
+    _time: xr::Time,
+    location: *mut xr::SpaceLocation,
+) -> xr::Result {
+    let Some(location) = (unsafe { location.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let located = runtime().locate_space(space.into_raw(), base_space.into_raw());
+    match located {
+        Ok(Some(pose)) => {
+            location.location_flags = xr::SpaceLocationFlags::ORIENTATION_VALID
+                | xr::SpaceLocationFlags::POSITION_VALID
+                | xr::SpaceLocationFlags::ORIENTATION_TRACKED
+                | xr::SpaceLocationFlags::POSITION_TRACKED;
+            location.pose = pose;
+            xr::Result::SUCCESS
+        }
+        Ok(None) => {
+            location.location_flags = xr::SpaceLocationFlags::EMPTY;
+            location.pose = xr::Posef::IDENTITY;
+            xr::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn locate_views(
+    session: xr::Session,
+    view_locate_info: *const xr::ViewLocateInfo,
+    view_state: *mut xr::ViewState,
+    capacity: u32,
+    count_output: *mut u32,
+    views: *mut xr::View,
+) -> xr::Result {
+    let Some(view_locate_info) = (unsafe { view_locate_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let Some(view_state) = (unsafe { view_state.as_mut() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let view_configuration = view_locate_info.view_configuration_type;
+    let base = view_locate_info.space.into_raw();
+    let located = runtime().locate_views(session.into_raw(), view_configuration, base);
+    let eyes = match located {
+        Ok(eyes) => eyes,
+        Err(error) => return error,
+    };
+    let views = match unsafe { output_slice(EYE_COUNT, capacity, count_output, views) } {
+        Ok(Some(views)) => views,
+        Ok(None) => return xr::Result::SUCCESS,
+        Err(error) => return error,
+    };
+    view_state.view_state_flags = match eyes {
+        Some(_) => {
+            xr::ViewStateFlags::ORIENTATION_VALID
+                | xr::ViewStateFlags::POSITION_VALID
+                | xr::ViewStateFlags::ORIENTATION_TRACKED
+                | xr::ViewStateFlags::POSITION_TRACKED
+        }
+        None => xr::ViewStateFlags::EMPTY,
+    };
+    let poses = eyes.unwrap_or([xr::Posef::IDENTITY; EYE_COUNT]);
+    for (view, pose) in views.iter_mut().zip(poses) {
+        view.pose = pose;
+        view.fov = xr::Fovf {
+            angle_left: -HALF_FIELD_OF_VIEW,
+            angle_right: HALF_FIELD_OF_VIEW,
+            angle_up: HALF_FIELD_OF_VIEW,
+            angle_down: -HALF_FIELD_OF_VIEW,
+        };
+    }
+    xr::Result::SUCCESS
 }
 
 #[cfg(test)]

@@ -2,6 +2,8 @@ use crate::actions::Actions;
 use crate::frames::{Begun, FrameTiming, Frames};
 use crate::log::log;
 use crate::paths::Paths;
+use crate::pose_math::from_common;
+use crate::spaces::{Origin, Space, locate};
 use openxr_sys as xr;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -22,6 +24,9 @@ pub const MAX_LAYERS: u32 = 16;
 pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 2] =
     [xr::ReferenceSpaceType::VIEW, xr::ReferenceSpaceType::LOCAL];
 
+pub const EYE_DISTANCE: f32 = 0.063;
+pub const HALF_FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_4;
+
 const ROTATION_LENGTH_TOLERANCE: f32 = 0.01;
 
 pub struct Runtime {
@@ -33,6 +38,8 @@ pub struct Runtime {
 struct Instance {
     handle: u64,
     server: Option<IpcClient>,
+    head: Option<xr::Posef>,
+    server_is_answering: bool,
     session: Option<Session>,
     paths: Paths,
     actions: Actions,
@@ -41,7 +48,7 @@ struct Instance {
 
 struct Session {
     handle: u64,
-    spaces: Vec<u64>,
+    spaces: Vec<Space>,
     action_sets_attached: bool,
     state: xr::SessionState,
     running: bool,
@@ -66,6 +73,35 @@ impl Instance {
         match &mut self.session {
             Some(existing) if existing.handle == session => Ok(existing),
             _ => Err(xr::Result::ERROR_HANDLE_INVALID),
+        }
+    }
+
+    fn space(&self, space: u64) -> Result<Space, xr::Result> {
+        let Some(session) = &self.session else {
+            return Err(xr::Result::ERROR_HANDLE_INVALID);
+        };
+        match session.spaces.iter().find(|known| known.handle == space) {
+            Some(found) => Ok(*found),
+            None => Err(xr::Result::ERROR_HANDLE_INVALID),
+        }
+    }
+
+    fn ask_for_the_head(&mut self) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        match server.head_pose() {
+            Ok(head) => {
+                self.head = head.map(from_common);
+                self.server_is_answering = true;
+            }
+            Err(error) => {
+                if self.server_is_answering {
+                    log(&format!("yume-server stopped answering: {error:?}"));
+                }
+                self.head = None;
+                self.server_is_answering = false;
+            }
         }
     }
 
@@ -123,6 +159,8 @@ impl Runtime {
         self.instance = Some(Instance {
             handle,
             server: None,
+            head: None,
+            server_is_answering: true,
             session: None,
             paths: Paths::default(),
             actions: Actions::default(),
@@ -203,13 +241,17 @@ impl Runtime {
         };
         match server.head_pose() {
             Ok(Some(head)) => {
+                existing.head = Some(from_common(head));
                 let position = head.position;
                 log(&format!(
                     "session opened; the head is at x {:.2} y {:.2} z {:.2}",
                     position.x, position.y, position.z
                 ));
             }
-            Ok(None) => log("session opened; no HMD is being tracked yet"),
+            Ok(None) => {
+                existing.head = None;
+                log("session opened; no HMD is being tracked yet");
+            }
             Err(error) => {
                 log(&format!("yume-server stopped answering: {error:?}"));
                 return Err(xr::Result::ERROR_RUNTIME_FAILURE);
@@ -343,7 +385,16 @@ impl Runtime {
             return Err(xr::Result::ERROR_REFERENCE_SPACE_UNSUPPORTED);
         }
         check_rotation(offset)?;
-        session.spaces.push(handle);
+        let origin = if kind == xr::ReferenceSpaceType::VIEW {
+            Origin::Head
+        } else {
+            Origin::Local
+        };
+        session.spaces.push(Space {
+            handle,
+            origin,
+            offset,
+        });
         Ok(handle)
     }
 
@@ -360,7 +411,11 @@ impl Runtime {
             return Err(xr::Result::ERROR_ACTION_TYPE_MISMATCH);
         }
         check_rotation(offset)?;
-        instance.session(session)?.spaces.push(handle);
+        instance.session(session)?.spaces.push(Space {
+            handle,
+            origin: Origin::Action,
+            offset,
+        });
         Ok(handle)
     }
 
@@ -368,11 +423,49 @@ impl Runtime {
         let Some(session) = &mut self.only_instance()?.session else {
             return Err(xr::Result::ERROR_HANDLE_INVALID);
         };
-        let Some(index) = session.spaces.iter().position(|known| *known == space) else {
+        let found = session
+            .spaces
+            .iter()
+            .position(|known| known.handle == space);
+        let Some(index) = found else {
             return Err(xr::Result::ERROR_HANDLE_INVALID);
         };
         session.spaces.remove(index);
         Ok(())
+    }
+
+    pub fn update_head(&mut self, session: u64) -> Result<(), xr::Result> {
+        let instance = self.only_instance()?;
+        instance.session(session)?;
+        instance.ask_for_the_head();
+        Ok(())
+    }
+
+    pub fn locate_space(&mut self, space: u64, base: u64) -> Result<Option<xr::Posef>, xr::Result> {
+        let instance = self.only_instance()?;
+        let space = instance.space(space)?;
+        let base = instance.space(base)?;
+        Ok(locate(&space, &base, instance.head))
+    }
+
+    pub fn locate_views(
+        &mut self,
+        session: u64,
+        view_configuration: xr::ViewConfigurationType,
+        base: u64,
+    ) -> Result<Option<[xr::Posef; EYE_COUNT]>, xr::Result> {
+        let instance = self.only_instance()?;
+        instance.session(session)?;
+        if view_configuration != xr::ViewConfigurationType::PRIMARY_STEREO {
+            return Err(xr::Result::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
+        }
+        let base = instance.space(base)?;
+        let left = locate(&eye_space(-EYE_DISTANCE / 2.0), &base, instance.head);
+        let right = locate(&eye_space(EYE_DISTANCE / 2.0), &base, instance.head);
+        match (left, right) {
+            (Some(left), Some(right)) => Ok(Some([left, right])),
+            _ => Ok(None),
+        }
     }
 
     pub fn string_to_path(&mut self, instance: u64, text: &str) -> Result<u64, xr::Result> {
@@ -475,6 +568,16 @@ impl Runtime {
     }
 }
 
+fn eye_space(sideways: f32) -> Space {
+    let mut offset = xr::Posef::IDENTITY;
+    offset.position.x = sideways;
+    Space {
+        handle: 0,
+        origin: Origin::Head,
+        offset,
+    }
+}
+
 fn check_rotation(pose: xr::Posef) -> Result<(), xr::Result> {
     let rotation = pose.orientation;
     let length_squared = rotation.x * rotation.x
@@ -491,10 +594,11 @@ fn check_rotation(pose: xr::Posef) -> Result<(), xr::Result> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pose_math::test_poses::{assert_close, at, facing_left_at};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::Duration;
-    use yume_common::Pose;
+    use yume_common::{Pose, Position, Rotation};
     use yume_ipc::IpcServer;
 
     const NO_SUCH_HANDLE: u64 = 999;
@@ -517,13 +621,17 @@ mod tests {
     }
 
     fn with_a_server(test: fn(&mut Runtime)) {
+        with_the_head_at(Some(Pose::IDENTITY), test);
+    }
+
+    fn with_the_head_at(head: Option<Pose>, test: fn(&mut Runtime)) {
         let socket_path = unused_socket_path();
         let mut server = IpcServer::listen(&socket_path).unwrap();
         let running = std::thread::spawn(move || {
             test(&mut Runtime::new(socket_path));
         });
         while !running.is_finished() {
-            server.answer_requests(Some(Pose::IDENTITY));
+            server.answer_requests(head);
             sleep(Duration::from_millis(1));
         }
         running.join().unwrap();
@@ -1195,6 +1303,146 @@ mod tests {
                 Err(xr::Result::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED)
             );
             assert_eq!(runtime.end_frame(session, OPAQUE), Ok(()));
+        });
+    }
+
+    const VIEW: xr::ReferenceSpaceType = xr::ReferenceSpaceType::VIEW;
+    const HEAD: Pose = Pose {
+        position: Position {
+            x: 0.5,
+            y: 1.6,
+            z: -0.25,
+        },
+        rotation: Rotation {
+            x: 0.0,
+            y: std::f32::consts::FRAC_1_SQRT_2,
+            z: 0.0,
+            w: std::f32::consts::FRAC_1_SQRT_2,
+        },
+    };
+
+    #[test]
+    fn the_view_space_is_where_the_server_says_the_head_is() {
+        with_the_head_at(Some(HEAD), |runtime| {
+            let (_, session) = open_session(runtime);
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            let view = runtime
+                .create_reference_space(session, VIEW, NO_OFFSET)
+                .unwrap();
+
+            let located = runtime.locate_space(view, local).unwrap().unwrap();
+
+            assert_close(located, from_common(HEAD));
+        });
+    }
+
+    #[test]
+    fn a_head_that_is_not_tracked_cannot_be_located() {
+        with_the_head_at(None, |runtime| {
+            let (_, session) = open_session(runtime);
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+            let view = runtime
+                .create_reference_space(session, VIEW, NO_OFFSET)
+                .unwrap();
+
+            assert_eq!(runtime.update_head(session), Ok(()));
+            assert_eq!(runtime.locate_space(view, local), Ok(None));
+            assert_eq!(runtime.locate_views(session, STEREO, local), Ok(None));
+            assert!(runtime.locate_space(local, local).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn locating_needs_spaces_that_exist() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+
+            assert_eq!(
+                runtime.locate_space(NO_SUCH_HANDLE, local),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.locate_space(local, NO_SUCH_HANDLE),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.locate_views(session, STEREO, NO_SUCH_HANDLE),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+            assert_eq!(
+                runtime.update_head(NO_SUCH_HANDLE),
+                Err(xr::Result::ERROR_HANDLE_INVALID)
+            );
+        });
+    }
+
+    #[test]
+    fn the_eyes_sit_left_and_right_of_the_head() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+
+            let eyes = runtime.locate_views(session, STEREO, local).unwrap();
+            let [left, right] = eyes.unwrap();
+
+            assert_close(left, at(-EYE_DISTANCE / 2.0, 0.0, 0.0));
+            assert_close(right, at(EYE_DISTANCE / 2.0, 0.0, 0.0));
+        });
+    }
+
+    #[test]
+    fn the_eyes_turn_with_the_head() {
+        with_the_head_at(Some(HEAD), |runtime| {
+            let (_, session) = open_session(runtime);
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+
+            let eyes = runtime.locate_views(session, STEREO, local).unwrap();
+            let [left, right] = eyes.unwrap();
+
+            let half = EYE_DISTANCE / 2.0;
+            assert_close(left, facing_left_at(0.5, 1.6, -0.25 + half));
+            assert_close(right, facing_left_at(0.5, 1.6, -0.25 - half));
+        });
+    }
+
+    #[test]
+    fn seen_from_the_view_space_the_eyes_do_not_move() {
+        with_the_head_at(Some(HEAD), |runtime| {
+            let (_, session) = open_session(runtime);
+            let view = runtime
+                .create_reference_space(session, VIEW, NO_OFFSET)
+                .unwrap();
+
+            let eyes = runtime.locate_views(session, STEREO, view).unwrap();
+            let [left, _] = eyes.unwrap();
+
+            assert_close(left, at(-EYE_DISTANCE / 2.0, 0.0, 0.0));
+        });
+    }
+
+    #[test]
+    fn views_are_located_only_in_stereo() {
+        with_a_server(|runtime| {
+            let (_, session) = open_session(runtime);
+            let local = runtime
+                .create_reference_space(session, LOCAL, NO_OFFSET)
+                .unwrap();
+
+            assert_eq!(
+                runtime.locate_views(session, xr::ViewConfigurationType::PRIMARY_MONO, local),
+                Err(xr::Result::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED)
+            );
         });
     }
 }

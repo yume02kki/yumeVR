@@ -5,6 +5,8 @@ mod entry;
 mod frames;
 mod log;
 mod paths;
+mod pose_math;
 mod runtime;
+mod spaces;
 mod text;
 mod unsupported;

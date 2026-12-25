@@ -8,7 +8,6 @@ pub fn stub_for(name: &str) -> Option<Stub> {
         "xrResultToString" => result_to_string,
         "xrStructureTypeToString" => structure_type_to_string,
         "xrGetReferenceSpaceBoundsRect" => get_reference_space_bounds_rect,
-        "xrLocateSpace" => locate_space,
         "xrEnumerateSwapchainFormats" => enumerate_swapchain_formats,
         "xrCreateSwapchain" => create_swapchain,
         "xrDestroySwapchain" => destroy_swapchain,
@@ -16,7 +15,6 @@ pub fn stub_for(name: &str) -> Option<Stub> {
         "xrAcquireSwapchainImage" => acquire_swapchain_image,
         "xrWaitSwapchainImage" => wait_swapchain_image,
         "xrReleaseSwapchainImage" => release_swapchain_image,
-        "xrLocateViews" => locate_views,
         "xrGetCurrentInteractionProfile" => get_current_interaction_profile,
         "xrEnumerateBoundSourcesForAction" => enumerate_bound_sources_for_action,
         "xrGetInputSourceLocalizedName" => get_input_source_localized_name,
@@ -42,10 +40,6 @@ extern "system" fn structure_type_to_string() -> xr::Result {
 
 extern "system" fn get_reference_space_bounds_rect() -> xr::Result {
     not_built("xrGetReferenceSpaceBoundsRect")
-}
-
-extern "system" fn locate_space() -> xr::Result {
-    not_built("xrLocateSpace")
 }
 
 extern "system" fn enumerate_swapchain_formats() -> xr::Result {
@@ -76,10 +70,6 @@ extern "system" fn release_swapchain_image() -> xr::Result {
     not_built("xrReleaseSwapchainImage")
 }
 
-extern "system" fn locate_views() -> xr::Result {
-    not_built("xrLocateViews")
-}
-
 extern "system" fn get_current_interaction_profile() -> xr::Result {
     not_built("xrGetCurrentInteractionProfile")
 }
@@ -106,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_call_that_is_not_built_returns_an_error() {
-        let stub = stub_for("xrLocateViews").unwrap();
+        let stub = stub_for("xrCreateSwapchain").unwrap();
 
         assert_eq!(stub(), xr::Result::ERROR_FUNCTION_UNSUPPORTED);
     }
