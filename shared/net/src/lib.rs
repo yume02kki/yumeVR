@@ -7,7 +7,9 @@ mod link;
 mod udp_link;
 
 pub use clock::{ClockCheck, compare_clocks};
-pub use connection::{Connection, NetError, PING_INTERVAL_NANOS, SILENCE_LIMIT_NANOS};
+pub use connection::{
+    Connection, DEFAULT_UDP_PORT, NetError, PING_INTERVAL_NANOS, SILENCE_LIMIT_NANOS,
+};
 pub use fake_link::{FakeLink, FakeNetwork};
 pub use link::PacketLink;
 pub use udp_link::UdpLink;

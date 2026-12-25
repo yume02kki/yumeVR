@@ -38,6 +38,10 @@ impl Assembler {
         self.dropped_incomplete
     }
 
+    pub fn forget_unfinished(&mut self) {
+        self.unfinished.clear();
+    }
+
     pub fn add_packet(&mut self, packet: &[u8]) -> Result<Option<Received>, PacketError> {
         let header = match Header::from_bytes(packet) {
             Ok(header) => header,
@@ -236,6 +240,19 @@ mod tests {
         assert_eq!(assembler.add_packet(&newer[1]), Ok(None));
         assert_eq!(assembler.add_packet(&newer[2]), received(6, video_frame(8)));
         assert_eq!(assembler.dropped_incomplete(), 1);
+    }
+
+    #[test]
+    fn after_forgetting_a_message_with_a_lower_counter_is_accepted() {
+        let before = split_into_packets(&video_frame(7), 500, 99).unwrap();
+        let after = split_into_packets(&video_frame(8), 1, 99).unwrap();
+        let mut assembler = Assembler::new();
+
+        assert_eq!(assembler.add_packet(&before[0]), Ok(None));
+        assembler.forget_unfinished();
+        assert_eq!(assembler.add_packet(&after[0]), Ok(None));
+        assert_eq!(assembler.add_packet(&after[1]), Ok(None));
+        assert_eq!(assembler.add_packet(&after[2]), received(1, video_frame(8)));
     }
 
     #[test]

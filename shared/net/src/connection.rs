@@ -2,6 +2,7 @@ use crate::{ClockCheck, PacketLink, compare_clocks};
 use std::io;
 use yume_protocol::{Assembler, Message, PacketError, Pong, Received, split_into_packets};
 
+pub const DEFAULT_UDP_PORT: u16 = 9944;
 pub const PING_INTERVAL_NANOS: u64 = 1_000_000_000;
 pub const SILENCE_LIMIT_NANOS: u64 = 3_000_000_000;
 
@@ -51,6 +52,10 @@ impl Connection {
             let Some(packet) = self.link.receive().map_err(NetError::Io)? else {
                 return Ok(None);
             };
+            if self.has_gone_silent(now_nanos) {
+                self.assembler.forget_unfinished();
+                self.clock_check = None;
+            }
             let added = self.assembler.add_packet(&packet);
             let Some(received) = added.map_err(NetError::BadPacket)? else {
                 self.last_heard_nanos = Some(now_nanos);
@@ -72,6 +77,10 @@ impl Connection {
             }
             None => false,
         }
+    }
+
+    fn has_gone_silent(&self, now_nanos: u64) -> bool {
+        self.last_heard_nanos.is_some() && !self.is_connected(now_nanos)
     }
 
     pub fn clock_check(&self) -> Option<ClockCheck> {
@@ -246,6 +255,34 @@ mod tests {
         hmd.poll(6 * SECOND).unwrap();
         pc.poll(6 * SECOND).unwrap();
         assert!(pc.is_connected(6 * SECOND));
+    }
+
+    #[test]
+    fn after_a_silence_the_other_side_may_start_counting_from_one_again() {
+        let (mut connection, mut raw) = connection_and_raw_link();
+        let before = split_into_packets(&video_frame(7), 500, 0).unwrap();
+        let after = split_into_packets(&video_frame(8), 1, 0).unwrap();
+
+        raw.send(&before[0]).unwrap();
+        assert!(connection.poll(0).unwrap().is_none());
+        for packet in &after {
+            raw.send(packet).unwrap();
+        }
+
+        let received = connection.poll(4 * SECOND).unwrap().unwrap();
+        assert_eq!(received.message, video_frame(8));
+    }
+
+    #[test]
+    fn after_a_silence_the_old_clock_check_is_thrown_away() {
+        let network = FakeNetwork::new();
+        let (mut pc, mut hmd) = connected_pair(&network);
+        assert!(pc.clock_check().is_some());
+
+        hmd.send(&vibration(), 4 * SECOND).unwrap();
+        pc.poll(4 * SECOND).unwrap();
+
+        assert_eq!(pc.clock_check(), None);
     }
 
     #[test]
