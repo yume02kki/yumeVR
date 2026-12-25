@@ -1,8 +1,9 @@
 mod mock;
 mod movement;
+mod sound;
 mod window;
 
-use mock::Mock;
+use mock::{Mock, MockError};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -17,11 +18,11 @@ const WINDOW_REFRESH_NANOS: u64 = 1_000_000_000 / 90;
 fn main() {
     let Some(pc_address) = pc_address_from_arguments() else {
         println!(
-            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm]"
+            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm] [mic.wav] [muted]"
         );
         return;
     };
-    let picture_path = std::env::args().nth(2);
+    let picture_path = argument_ending_with(".ppm");
     let link = match UdpLink::connect(pc_address) {
         Ok(link) => link,
         Err(error) => {
@@ -29,19 +30,42 @@ fn main() {
             return;
         }
     };
-    let mock = match Mock::new(Connection::new(Box::new(link))) {
+    let mut mock = match Mock::new(Connection::new(Box::new(link))) {
         Ok(mock) => mock,
-        Err(error) => {
-            println!("could not start the video decoder: {error:?}");
-            return;
+        Err(MockError::Video(error)) => {
+            return println!("could not start the video decoder: {error:?}");
+        }
+        Err(MockError::Audio(error)) => {
+            return println!("could not start the sound decoder: {error:?}");
         }
     };
+    if let Some(mic_path) = argument_ending_with(".wav") {
+        match sound_from(&mic_path) {
+            Ok(sound) => mock.speak(&sound),
+            Err(why) => return println!("could not use {mic_path}: {why}"),
+        }
+    }
+    mock.set_muted(std::env::args().any(|argument| argument == "muted"));
     println!("yume-mock is sending poses to {pc_address}");
     run(mock, picture_path);
 }
 
+fn argument_ending_with(ending: &str) -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .find(|argument| argument.ends_with(ending))
+}
+
+fn sound_from(path: &str) -> Result<yume_audio::Sound, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    yume_audio::read_wav(&bytes).map_err(|error| format!("{error:?}"))
+}
+
 fn pc_address_from_arguments() -> Option<SocketAddr> {
-    let address = match std::env::args().nth(1) {
+    let is_an_address = |argument: &String| {
+        !argument.ends_with(".ppm") && !argument.ends_with(".wav") && argument != "muted"
+    };
+    let address = match std::env::args().skip(1).find(is_an_address) {
         Some(argument) => argument,
         None => format!("127.0.0.1:{DEFAULT_UDP_PORT}"),
     };
@@ -84,12 +108,16 @@ fn report_line(mock: &Mock, now: HmdTime) -> String {
         None => String::from("none yet"),
     };
     format!(
-        "PC: {pc} | poses sent: {} | pictures shown: {} | picture: {size} | broken frames: {} | incomplete frames: {} | vibrations: {}",
+        "PC: {pc} | poses sent: {} | pictures shown: {} | picture: {size} | broken frames: {} | incomplete frames: {} | vibrations: {} | sound: {:.0} Hz, loudness {:.0}, gaps covered {} | mic pieces sent: {}",
         mock.poses_sent(),
         mock.pictures_shown(),
         mock.broken_frames(),
         mock.incomplete_frames(),
         mock.vibrations(),
+        mock.sound().pitch_heard(),
+        mock.sound().loudness_heard(),
+        mock.sound().gaps_covered(),
+        mock.mic_pieces_sent(),
     )
 }
 

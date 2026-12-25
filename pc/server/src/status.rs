@@ -1,3 +1,4 @@
+use crate::sound::SoundStatus;
 use crate::video_stream::VideoStatus;
 use yume_common::Pose;
 use yume_net::ClockCheck;
@@ -11,6 +12,7 @@ pub struct Status {
     pub head: Option<Pose>,
     pub bad_packets: u64,
     pub video: VideoStatus,
+    pub sound: SoundStatus,
 }
 
 pub fn status_line(status: &Status) -> String {
@@ -35,6 +37,7 @@ pub fn status_line(status: &Status) -> String {
         None => line += " | head: not tracked",
     }
     line += &video_part(&status.video);
+    line += &sound_part(&status.sound);
     if status.bad_packets > 0 {
         line += &format!(" | bad packets: {}", status.bad_packets);
     }
@@ -51,6 +54,13 @@ fn video_part(video: &VideoStatus) -> String {
     )
 }
 
+fn sound_part(sound: &SoundStatus) -> String {
+    format!(
+        " | sound sent: {} | mic received: {}, gaps covered: {}",
+        sound.game_pieces_sent, sound.mic_pieces_received, sound.mic_gaps_covered,
+    )
+}
+
 fn millis(nanos: u64) -> f64 {
     nanos as f64 / NANOS_PER_MILLI
 }
@@ -60,7 +70,7 @@ mod tests {
     use super::*;
     use yume_common::{Position, Rotation};
 
-    const NO_VIDEO_YET: &str = " | frames sent: 0 | draw: 0.00 ms, encode: 0.00 ms, send: 0.00 ms";
+    const NO_VIDEO_YET: &str = " | frames sent: 0 | draw: 0.00 ms, encode: 0.00 ms, send: 0.00 ms | sound sent: 0 | mic received: 0, gaps covered: 0";
 
     const CONNECTED: Status = Status {
         hmd_connected: true,
@@ -72,6 +82,11 @@ mod tests {
             draw_nanos: 0,
             encode_nanos: 0,
             send_nanos: 0,
+        },
+        sound: SoundStatus {
+            game_pieces_sent: 0,
+            mic_pieces_received: 0,
+            mic_gaps_covered: 0,
         },
     };
 
@@ -138,7 +153,24 @@ mod tests {
 
         assert_eq!(
             status_line(&status),
-            "HMD: connected | head: not tracked | frames sent: 180 | draw: 1.50 ms, encode: 3.25 ms, send: 0.04 ms"
+            "HMD: connected | head: not tracked | frames sent: 180 | draw: 1.50 ms, encode: 3.25 ms, send: 0.04 ms | sound sent: 0 | mic received: 0, gaps covered: 0"
+        );
+    }
+
+    #[test]
+    fn the_line_counts_sound_and_mic_pieces() {
+        let status = Status {
+            sound: SoundStatus {
+                game_pieces_sent: 300,
+                mic_pieces_received: 280,
+                mic_gaps_covered: 4,
+            },
+            ..CONNECTED
+        };
+
+        assert!(
+            status_line(&status)
+                .ends_with(" | sound sent: 300 | mic received: 280, gaps covered: 4")
         );
     }
 

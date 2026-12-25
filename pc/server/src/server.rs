@@ -1,7 +1,10 @@
 use crate::games::{Games, Merged};
+use crate::sound::SoundStreams;
+use crate::sound_devices::SoundDevices;
 use crate::status::Status;
 use crate::video_stream::{VideoStream, nanos_between};
 use std::time::Instant;
+use yume_audio::AudioError;
 use yume_common::{PcTime, Pose};
 use yume_compositor::Compositor;
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
@@ -13,12 +16,16 @@ use yume_video::{CardEncoder, VideoError};
 pub enum ServerError {
     Net(NetError),
     Video(VideoError),
+    Audio(AudioError),
 }
 
 pub struct Server {
     connection: Connection,
     video: VideoStream,
     games: Games,
+    sound: SoundStreams,
+    sound_devices: Option<SoundDevices>,
+    pc_sound_goes_to_the_hmd: bool,
     hmd_was_connected: bool,
     newest_pose: Option<PoseMessage>,
     newest_pose_counter: Option<u32>,
@@ -26,16 +33,23 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(connection: Connection) -> Result<Server, VideoError> {
+    pub fn new(connection: Connection) -> Result<Server, ServerError> {
         Ok(Server {
             connection,
-            video: VideoStream::new()?,
+            video: VideoStream::new().map_err(ServerError::Video)?,
             games: Games::new(None),
+            sound: SoundStreams::new().map_err(ServerError::Audio)?,
+            sound_devices: None,
+            pc_sound_goes_to_the_hmd: false,
             hmd_was_connected: false,
             newest_pose: None,
             newest_pose_counter: None,
             bad_packets: 0,
         })
+    }
+
+    pub fn use_sound_devices(&mut self, sound_devices: SoundDevices) {
+        self.sound_devices = Some(sound_devices);
     }
 
     pub fn show_games_with(&mut self, compositor: Compositor) {
@@ -108,7 +122,54 @@ impl Server {
             self.newest_pose_counter = None;
         }
         self.receive_everything(now).map_err(ServerError::Net)?;
+        self.move_sound(now).map_err(ServerError::Net)?;
         self.send_video_if_due(now)
+    }
+
+    fn move_sound(&mut self, now: PcTime) -> Result<(), NetError> {
+        let connected = self.connection.is_connected(now.as_nanos());
+        self.point_pc_sound_at_the_hmd(connected);
+        let mut recorded = Vec::new();
+        if let Some(sound_devices) = &mut self.sound_devices {
+            recorded = sound_devices.recorded_pieces();
+        }
+        for piece in recorded {
+            self.send_game_sound(&piece, now)?;
+        }
+        for piece in self.sound.mic_pieces_due(now.as_nanos()) {
+            if let Some(sound_devices) = &mut self.sound_devices {
+                sound_devices.play_into_the_mic(&piece);
+            }
+        }
+        Ok(())
+    }
+
+    fn point_pc_sound_at_the_hmd(&mut self, connected: bool) {
+        if connected == self.pc_sound_goes_to_the_hmd {
+            return;
+        }
+        self.pc_sound_goes_to_the_hmd = connected;
+        if !connected {
+            self.sound.forget_the_hmd();
+        }
+        let Some(sound_devices) = &mut self.sound_devices else {
+            return;
+        };
+        match connected {
+            true => sound_devices.send_pc_sound_to_the_hmd(),
+            false => sound_devices.give_back_the_speakers(),
+        }
+    }
+
+    fn send_game_sound(&mut self, piece: &[i16], now: PcTime) -> Result<(), NetError> {
+        if !self.connection.is_connected(now.as_nanos()) {
+            return Ok(());
+        }
+        let Some(opus) = self.sound.compress_game_sound(piece) else {
+            return Ok(());
+        };
+        let message = Message::GameSound { opus };
+        self.connection.send(&message, now.as_nanos())
     }
 
     pub fn status(&self, now: PcTime) -> Status {
@@ -123,6 +184,7 @@ impl Server {
             head,
             bad_packets: self.bad_packets,
             video: self.video.status(),
+            sound: self.sound.status(),
         }
     }
 
@@ -138,6 +200,10 @@ impl Server {
     }
 
     fn handle(&mut self, received: Received) {
+        if let Message::MicSound { opus } = received.message {
+            self.sound.add_mic_sound(opus, received.counter);
+            return;
+        }
         let Message::Pose(pose) = received.message else {
             return;
         };
@@ -477,5 +543,59 @@ mod tests {
                 length_millis: 40
             }]
         );
+    }
+
+    const TEN_MILLIS: u64 = 10_000_000;
+
+    fn game_sound_received_by(hmd: &mut Connection) -> usize {
+        let mut pieces = 0;
+        while let Some(received) = hmd.poll(0).unwrap() {
+            if let Message::GameSound { .. } = received.message {
+                pieces += 1;
+            }
+        }
+        pieces
+    }
+
+    #[test]
+    fn game_sound_goes_to_a_connected_hmd() {
+        let (mut server, mut hmd) = server_and_hmd();
+        let piece = yume_audio::tone_piece(yume_audio::Channels::Stereo, 440.0, 0);
+        hmd.send(&pose_with_head_at_x(0.0), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        server.send_game_sound(&piece, at(0)).unwrap();
+        server.send_game_sound(&piece, at(0)).unwrap();
+
+        assert_eq!(game_sound_received_by(&mut hmd), 2);
+        assert_eq!(server.status(at(0)).sound.game_pieces_sent, 2);
+    }
+
+    #[test]
+    fn game_sound_is_not_sent_while_there_is_no_hmd() {
+        let (mut server, mut hmd) = server_and_hmd();
+        let piece = yume_audio::tone_piece(yume_audio::Channels::Stereo, 440.0, 0);
+
+        server.send_game_sound(&piece, at(0)).unwrap();
+
+        assert_eq!(game_sound_received_by(&mut hmd), 0);
+    }
+
+    #[test]
+    fn mic_sound_from_the_hmd_is_counted_and_played() {
+        let (mut server, mut hmd) = server_and_hmd();
+        let mut encoder = yume_audio::SoundEncoder::new(yume_audio::Channels::Mono).unwrap();
+        server.step(at(0)).unwrap();
+
+        for piece_number in 0..20 {
+            let piece = yume_audio::tone_piece(yume_audio::Channels::Mono, 300.0, piece_number);
+            let opus = encoder.encode(&piece).unwrap();
+            hmd.send(&Message::MicSound { opus }, 0).unwrap();
+            server.step(at((piece_number + 1) * TEN_MILLIS)).unwrap();
+        }
+
+        let sound = server.status(at(20 * TEN_MILLIS)).sound;
+        assert_eq!(sound.mic_pieces_received, 20);
+        assert_eq!(sound.mic_gaps_covered, 0);
     }
 }

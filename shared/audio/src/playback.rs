@@ -2,15 +2,16 @@ use crate::AudioError;
 use crate::codec::{Channels, SoundDecoder};
 use std::collections::VecDeque;
 
-const MOST_PIECES_WAITING: usize = 6;
+const MOST_PIECES_WAITING: usize = 8;
 const PIECES_TO_COVER: u32 = 10;
+const PIECES_TO_START_WITH: usize = 3;
 
 pub struct Playback {
     decoder: SoundDecoder,
     channels: Channels,
     waiting: VecDeque<Vec<u8>>,
     missing_in_a_row: u32,
-    has_played: bool,
+    is_playing: bool,
     pieces_covered: u64,
 }
 
@@ -21,7 +22,7 @@ impl Playback {
             channels,
             waiting: VecDeque::new(),
             missing_in_a_row: 0,
-            has_played: false,
+            is_playing: false,
             pieces_covered: 0,
         })
     }
@@ -38,20 +39,28 @@ impl Playback {
     }
 
     pub fn next_piece(&mut self) -> Vec<i16> {
+        if !self.is_playing && self.waiting.len() < PIECES_TO_START_WITH {
+            return self.silence();
+        }
+        self.is_playing = true;
         if let Some(opus) = self.waiting.pop_front()
             && let Ok(piece) = self.decoder.decode(&opus)
         {
             self.missing_in_a_row = 0;
-            self.has_played = true;
             return piece;
         }
         self.missing_in_a_row += 1;
-        if self.has_played && self.missing_in_a_row <= PIECES_TO_COVER {
-            self.pieces_covered += 1;
-            if let Ok(piece) = self.decoder.cover_a_missing_piece() {
-                return piece;
-            }
+        self.pieces_covered += 1;
+        if self.missing_in_a_row == PIECES_TO_COVER {
+            self.is_playing = false;
         }
+        match self.decoder.cover_a_missing_piece() {
+            Ok(piece) => piece,
+            Err(_) => self.silence(),
+        }
+    }
+
+    fn silence(&self) -> Vec<i16> {
         vec![0; self.channels.piece_length()]
     }
 }
@@ -74,6 +83,9 @@ mod tests {
             playback.add(tone(&mut encoder, piece_number));
             playback.next_piece();
         }
+        while !playback.waiting.is_empty() {
+            playback.next_piece();
+        }
         (playback, encoder)
     }
 
@@ -84,6 +96,23 @@ mod tests {
         let piece = playback.next_piece();
 
         assert_eq!(piece, vec![0; 960]);
+        assert_eq!(playback.pieces_covered(), 0);
+    }
+
+    #[test]
+    fn playing_starts_once_a_few_pieces_are_waiting() {
+        let mut encoder = SoundEncoder::new(Channels::Mono).unwrap();
+        let mut playback = Playback::new(Channels::Mono).unwrap();
+
+        playback.add(tone(&mut encoder, 0));
+        playback.add(tone(&mut encoder, 1));
+        let too_early = playback.next_piece();
+        playback.add(tone(&mut encoder, 2));
+        playback.next_piece();
+        let playing = playback.next_piece();
+
+        assert_eq!(too_early, vec![0; 480]);
+        assert!(loudness(&playing) > 1_000.0);
         assert_eq!(playback.pieces_covered(), 0);
     }
 

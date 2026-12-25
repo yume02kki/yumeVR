@@ -8,4 +8,5 @@ yume-common = { path = "../../shared/common" }
 yume-protocol = { path = "../../shared/protocol" }
 yume-net = { path = "../../shared/net" }
 yume-video = { path = "../../shared/video" }
+yume-audio = { path = "../../shared/audio" }
 minifb = "0.29.1"

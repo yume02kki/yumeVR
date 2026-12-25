@@ -3,12 +3,14 @@
 
 mod audio_error;
 mod codec;
+mod piece_clock;
 mod playback;
 mod tone;
 mod wav;
 
 pub use audio_error::AudioError;
 pub use codec::{Channels, SAMPLE_RATE, SAMPLES_PER_PIECE, SoundDecoder, SoundEncoder};
+pub use piece_clock::PieceClock;
 pub use playback::Playback;
 pub use tone::{loudness, pitch, tone_piece};
 pub use wav::{Sound, read_wav, write_wav};

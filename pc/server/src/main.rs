@@ -1,10 +1,13 @@
 mod games;
 mod server;
+mod sound;
+mod sound_devices;
 mod status;
 mod test_picture;
 mod video_stream;
 
 use server::{Server, ServerError};
+use sound_devices::SoundDevices;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
@@ -34,11 +37,12 @@ fn main() {
     let mut server = match Server::new(Connection::new(Box::new(link))) {
         Ok(server) => server,
         Err(error) => {
-            println!("could not start the video encoder: {error:?}");
+            println!("could not start the encoders: {error:?}");
             return;
         }
     };
     show_games(&mut server);
+    use_sound_devices(&mut server);
     let socket_path = default_socket_path();
     let ipc = match IpcServer::listen(&socket_path) {
         Ok(ipc) => ipc,
@@ -53,6 +57,17 @@ fn main() {
     println!("yume-server is listening on UDP port {port}");
     println!("games can connect at {}", socket_path.display());
     run(server, ipc);
+}
+
+fn use_sound_devices(server: &mut Server) {
+    match SoundDevices::open() {
+        Ok(sound_devices) => {
+            println!("the PC's sound goes to the HMD while one is connected");
+            println!("the HMD's mic is the microphone called yumeVR-microphone");
+            server.use_sound_devices(sound_devices);
+        }
+        Err(why) => println!("there is no sound and no mic: {why}"),
+    }
 }
 
 fn show_games(server: &mut Server) {
@@ -130,6 +145,7 @@ fn run(mut server: Server, mut ipc: IpcServer) {
             Ok(()) => {}
             Err(ServerError::Net(error)) => println!("network error: {error:?}"),
             Err(ServerError::Video(error)) => println!("video error: {error:?}"),
+            Err(ServerError::Audio(error)) => println!("sound error: {error:?}"),
         }
         let game_events = ipc.answer_requests(&server.tracking(now));
         if let Err(error) = server.handle_game_events(game_events, now) {

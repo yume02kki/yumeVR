@@ -880,6 +880,7 @@ name = "yume-mock"
 version = "0.1.0"
 dependencies = [
  "minifb",
+ "yume-audio",
  "yume-common",
  "yume-net",
  "yume-protocol",
@@ -915,6 +916,7 @@ dependencies = [
 name = "yume-server"
 version = "0.1.0"
 dependencies = [
+ "yume-audio",
  "yume-common",
  "yume-compositor",
  "yume-ipc",
