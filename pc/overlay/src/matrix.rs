@@ -1,4 +1,4 @@
-use yume_common::{Pose, Position};
+use yume_common::{FieldOfView, Pose, Position};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Matrix {
@@ -34,13 +34,18 @@ impl Matrix {
         )
     }
 
-    pub fn eye_picture(half_field_of_view: f32, nearest: f32) -> Matrix {
-        let zoom = 1.0 / half_field_of_view.tan();
+    /// An eye sees further to one side than the other, so straight ahead is not the middle of
+    /// its picture. The third column moves the picture over by that much.
+    pub fn eye_picture(sees: FieldOfView, nearest: f32) -> Matrix {
+        let (left, right) = (sees.left.tan(), sees.right.tan());
+        let (down, up) = (sees.down.tan(), sees.up.tan());
+        let wide = right - left;
+        let tall = up - down;
         Matrix {
             columns: [
-                [zoom, 0.0, 0.0, 0.0],
-                [0.0, -zoom, 0.0, 0.0],
-                [0.0, 0.0, -1.0, -1.0],
+                [2.0 / wide, 0.0, 0.0, 0.0],
+                [0.0, -2.0 / tall, 0.0, 0.0],
+                [(right + left) / wide, -(up + down) / tall, -1.0, -1.0],
                 [0.0, 0.0, -nearest, 0.0],
             ],
         }
@@ -119,11 +124,36 @@ mod tests {
 
     #[test]
     fn a_point_at_the_edge_of_the_view_lands_on_the_edge_of_the_picture() {
-        let picture = Matrix::eye_picture(FRAC_PI_4, 0.05);
+        let even = FieldOfView {
+            left: -FRAC_PI_4,
+            right: FRAC_PI_4,
+            up: FRAC_PI_4,
+            down: -FRAC_PI_4,
+        };
+        let picture = Matrix::eye_picture(even, 0.05);
 
         let top_right = picture.place([2.0, 2.0, -2.0, 1.0]);
 
         assert_close(top_right, [2.0, -2.0, 1.95, 2.0]);
+    }
+
+    #[test]
+    fn an_eye_that_sees_further_right_has_straight_ahead_left_of_the_middle() {
+        let uneven = FieldOfView {
+            left: -FRAC_PI_4,
+            right: 2.0_f32.atan(),
+            up: FRAC_PI_4,
+            down: -FRAC_PI_4,
+        };
+        let picture = Matrix::eye_picture(uneven, 0.05);
+
+        let right_edge = picture.place([4.0, 0.0, -2.0, 1.0]);
+        let left_edge = picture.place([-2.0, 0.0, -2.0, 1.0]);
+        let straight_ahead = picture.place([0.0, 0.0, -2.0, 1.0]);
+
+        assert_close(right_edge, [2.0, 0.0, 1.95, 2.0]);
+        assert_close(left_edge, [-2.0, 0.0, 1.95, 2.0]);
+        assert_close(straight_ahead, [-2.0 / 3.0, 0.0, 1.95, 2.0]);
     }
 
     #[test]

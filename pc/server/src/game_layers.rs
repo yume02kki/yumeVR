@@ -1,4 +1,4 @@
-use yume_common::{EYE_DISTANCE, Eye, HALF_FIELD_OF_VIEW, Pose, Position, Rotation};
+use yume_common::{EYE_DISTANCE, Eye, Pose, Position, Rotation, field_of_view};
 use yume_compositor::{GameLayer, LayerBlend, SourceView, SwapchainKey};
 use yume_ipc::{FrameLayer, FrameView, LayerAlpha, LayerPlace, SeenBy};
 use yume_overlay::Matrix;
@@ -63,7 +63,7 @@ fn picture_from_quad(place: LayerPlace, eye: Eye) -> Option<Matrix> {
             if seen_by != SeenBy::BothEyes && seen_by != SeenBy::OneEye(eye) {
                 return None;
             }
-            let lens = Matrix::eye_picture(HALF_FIELD_OF_VIEW, NEAREST_DRAWN);
+            let lens = Matrix::eye_picture(field_of_view(eye), NEAREST_DRAWN);
             let eye_from_head = Matrix::from_pose(eye_in_the_head(eye).backwards());
             let head_from_quad =
                 Matrix::from_pose(seen_from_the_head).after(Matrix::stretch(width, height));
@@ -149,17 +149,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_ahead_lands_near_the_middle_of_both_eyes() {
+    fn a_sign_ahead_lands_towards_the_nose_in_both_eyes() {
         let [left, right] = layers_for_each_eye(1, &[sign(-2.0, SeenBy::BothEyes)]);
 
         let in_left = on_the_picture(&left[0], [0.0, 0.0, 0.0, 1.0]);
         let in_right = on_the_picture(&right[0], [0.0, 0.0, 0.0, 1.0]);
         let top = on_the_picture(&left[0], [0.0, 0.5, 0.0, 1.0]);
 
-        assert!(in_left.0 > 0.0 && in_left.0 < 0.05);
-        assert!(in_right.0 < 0.0 && in_right.0 > -0.05);
-        assert_eq!(in_left.1, 0.0);
-        assert!(top.1 < 0.0);
+        assert!(in_left.0 > 0.2 && in_left.0 < 0.3);
+        assert!(in_right.0 < -0.2 && in_right.0 > -0.3);
+        assert_eq!(in_left.1, in_right.1);
+        assert!(top.1 < in_left.1);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use ndk::media::image_reader::Image;
 use openxr as xr;
 use std::error::Error;
 use std::ffi::c_void;
-use yume_common::{EYE_DISTANCE, HALF_FIELD_OF_VIEW, Pose};
+use yume_common::{EYE_DISTANCE, Eye, Pose, field_of_view};
 
 // These are in the Quest's own libraries, but not in the crates we use.
 #[link(name = "EGL")]
@@ -39,7 +39,7 @@ const EGL_NONE: i32 = 0x3038;
 /// A texture whose pixels live in a picture from outside OpenGL.
 const OUTSIDE_TEXTURE: u32 = 0x8D65;
 /// Left, then right. The PC draws the eyes in this order, side by side.
-const EYES: [f32; 2] = [-1.0, 1.0];
+const EYES: [(Eye, f32); 2] = [(Eye::Left, -1.0), (Eye::Right, 1.0)];
 
 pub struct GamePicture {
     display: *mut c_void,
@@ -175,17 +175,18 @@ impl GamePicture {
                 z: shown.head.position.z,
             },
         });
-        // The PC draws every eye with this same square view.
-        let field_of_view = xr::Fovf {
-            angle_left: -HALF_FIELD_OF_VIEW,
-            angle_right: HALF_FIELD_OF_VIEW,
-            angle_up: HALF_FIELD_OF_VIEW,
-            angle_down: -HALF_FIELD_OF_VIEW,
-        };
         let mut eyes = Vec::new();
-        for (screen, side) in self.screens.iter().zip(EYES) {
+        for (screen, (eye, side)) in self.screens.iter().zip(EYES) {
+            // The PC drew this eye with these same angles.
+            let sees = field_of_view(eye);
+            let seen = xr::Fovf {
+                angle_left: sees.left,
+                angle_right: sees.right,
+                angle_up: sees.up,
+                angle_down: sees.down,
+            };
             let from_head = Mat4::from_translation(vec3(side * EYE_DISTANCE / 2.0, 0.0, 0.0));
-            eyes.push(screen.picture(pose_of(head * from_head), field_of_view));
+            eyes.push(screen.picture(pose_of(head * from_head), seen));
         }
         Some(eyes)
     }

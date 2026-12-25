@@ -10,7 +10,7 @@ mod time;
 mod trackers;
 
 pub use controller::ControllerState;
-pub use eye::{EYE_DISTANCE, Eye, HALF_FIELD_OF_VIEW};
+pub use eye::{EYE_DISTANCE, Eye, FieldOfView, field_of_view};
 pub use pose::{Pose, Position, Rotation};
 pub use time::{HmdTime, PcTime};
 pub use trackers::{TRACKER_COUNT, TrackerPoses, TrackerRole};

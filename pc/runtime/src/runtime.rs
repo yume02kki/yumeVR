@@ -61,7 +61,7 @@ pub const REFERENCE_SPACES: [xr::ReferenceSpaceType; 4] = [
     xr::ReferenceSpaceType::LOCAL_FLOOR,
 ];
 
-pub use yume_common::{EYE_DISTANCE, HALF_FIELD_OF_VIEW};
+pub use yume_common::EYE_DISTANCE;
 
 const ROTATION_LENGTH_TOLERANCE: f32 = 0.01;
 const UNTIMED_BUZZ_MILLIS: u16 = 20;

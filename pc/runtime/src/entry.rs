@@ -7,9 +7,9 @@ use crate::input::Value;
 use crate::log::log;
 use crate::names::{result_name, structure_type_name};
 use crate::runtime::{
-    API_VERSION, EXTENSIONS, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
-    MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, OLDEST_API_VERSION, REFERENCE_SPACES, REFRESH_RATES,
-    RUNTIME_NAME, RUNTIME_VERSION, Runtime, SYSTEM_NAME, Synced,
+    API_VERSION, EXTENSIONS, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, MAX_LAYERS, MAX_SWAPCHAIN_HEIGHT,
+    MAX_SWAPCHAIN_WIDTH, OLDEST_API_VERSION, REFERENCE_SPACES, REFRESH_RATES, RUNTIME_NAME,
+    RUNTIME_VERSION, Runtime, SYSTEM_NAME, Synced,
 };
 use crate::swapchains::{ExtraLayer, ExtraPlace, FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
@@ -24,7 +24,7 @@ use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use yume_common::Eye;
+use yume_common::{Eye, field_of_view};
 use yume_ipc::{LayerAlpha, SeenBy, default_socket_path};
 
 const LOADER_INTERFACE_VERSION: u32 = 1;
@@ -1710,13 +1710,15 @@ unsafe extern "system" fn locate_views(
         None => xr::ViewStateFlags::EMPTY,
     };
     let poses = eyes.unwrap_or([xr::Posef::IDENTITY; EYE_COUNT]);
-    for (view, pose) in views.iter_mut().zip(poses) {
+    let each_eye = [Eye::Left, Eye::Right];
+    for ((view, pose), eye) in views.iter_mut().zip(poses).zip(each_eye) {
+        let sees = field_of_view(eye);
         view.pose = pose;
         view.fov = xr::Fovf {
-            angle_left: -HALF_FIELD_OF_VIEW,
-            angle_right: HALF_FIELD_OF_VIEW,
-            angle_up: HALF_FIELD_OF_VIEW,
-            angle_down: -HALF_FIELD_OF_VIEW,
+            angle_left: sees.left,
+            angle_right: sees.right,
+            angle_up: sees.up,
+            angle_down: sees.down,
         };
     }
     xr::Result::SUCCESS

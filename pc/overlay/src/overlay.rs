@@ -3,7 +3,9 @@ use crate::look;
 use crate::matrix::Matrix;
 use crate::page::{self, Facts, Page, Press};
 use crate::words::Fonts;
-use yume_common::{ControllerState, EYE_DISTANCE, HALF_FIELD_OF_VIEW, Pose, Position, Rotation};
+use yume_common::{
+    ControllerState, EYE_DISTANCE, Eye, FieldOfView, Pose, Position, Rotation, field_of_view,
+};
 
 const TRIGGER_PULLED: f32 = 0.5;
 const NEAREST_DRAWN: f32 = 0.05;
@@ -233,18 +235,22 @@ impl Overlay {
             return Vec::new();
         }
         let mut eyes = Vec::new();
-        for sideways in [-EYE_DISTANCE / 2.0, EYE_DISTANCE / 2.0] {
+        let sides = [
+            (Eye::Left, -EYE_DISTANCE / 2.0),
+            (Eye::Right, EYE_DISTANCE / 2.0),
+        ];
+        for (which, sideways) in sides {
             let eye = Pose {
                 position: head.place(point(sideways, 0.0, 0.0)),
                 rotation: head.rotation,
             };
-            eyes.push(self.quads_for(eye));
+            eyes.push(self.quads_for(eye, field_of_view(which)));
         }
         eyes
     }
 
-    fn quads_for(&self, eye: Pose) -> Vec<Quad> {
-        let lens = Matrix::eye_picture(HALF_FIELD_OF_VIEW, NEAREST_DRAWN);
+    fn quads_for(&self, eye: Pose, sees: FieldOfView) -> Vec<Quad> {
+        let lens = Matrix::eye_picture(sees, NEAREST_DRAWN);
         let picture_from_room = lens.after(Matrix::from_pose(eye.backwards()));
         let (width, height) = size_in_the_room();
         let room_from_menu = Matrix::from_pose(self.place).after(Matrix::stretch(width, height));
@@ -512,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn the_middle_of_the_menu_lands_near_the_middle_of_each_eye() {
+    fn the_middle_of_the_menu_lands_towards_the_nose_in_each_eye() {
         let overlay = opened();
 
         let eyes = overlay.quads_for_each_eye(HEAD);
@@ -521,9 +527,9 @@ mod tests {
         let left = eyes[0][0].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
         let right = eyes[1][0].picture_from_quad.place([0.0, 0.0, 0.0, 1.0]);
         assert!(left[3] > 1.0);
-        assert!(left[0] / left[3] > 0.0 && left[0] / left[3] < 0.1);
-        assert!(right[0] / right[3] < 0.0 && right[0] / right[3] > -0.1);
-        assert!(left[1] / left[3] > 0.0 && left[1] / left[3] < 0.2);
+        assert!(left[0] / left[3] > 0.2 && left[0] / left[3] < 0.4);
+        assert!(right[0] / right[3] < -0.2 && right[0] / right[3] > -0.4);
+        assert!((left[1] / left[3] - right[1] / right[3]).abs() < 0.001);
     }
 
     #[test]
