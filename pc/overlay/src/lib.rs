@@ -11,5 +11,5 @@ mod words;
 
 pub use canvas::Canvas;
 pub use matrix::Matrix;
-pub use overlay::{Hands, Overlay, Quad};
+pub use overlay::{Feel, Hands, Overlay, Quad, Tick};
 pub use page::{Facts, PluginPage, Press};

@@ -10,7 +10,7 @@ use yume_common::{ControllerState, PcTime, Pose, Position, Rotation, TrackerPose
 use yume_compositor::{Compositor, OverlayQuad};
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
 use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
-use yume_overlay::{Facts, Hands, Overlay, PluginPage, Press};
+use yume_overlay::{Facts, Feel, Hands, Overlay, PluginPage, Press, Tick};
 use yume_pairing::{PcSide, Pin, StoredKey};
 use yume_plugins::{Changes, Device, PluginStatus, Plugins, Update};
 use yume_protocol::{
@@ -21,6 +21,10 @@ use yume_video::{CardEncoder, VideoError};
 
 const ASK_THE_GAME_TO_STOP_FOR_NANOS: u64 = 1_000_000_000;
 const NANOS_PER_MILLI: u64 = 1_000_000;
+/// How strong, from 0 to 1, and how long in milliseconds the pointing hand buzzes when its
+/// pointer comes onto a button of the menu, and when it presses one.
+const TOUCH_TICK: (f32, u16) = (0.25, 10);
+const PRESS_TICK: (f32, u16) = (0.6, 25);
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -274,7 +278,11 @@ impl Server {
             right_input: pose.right_input,
         };
         let facts = self.facts_for_the_menu(now);
-        for press in self.overlay.step(&hands, facts) {
+        let presses = self.overlay.step(&hands, facts);
+        if let Some(tick) = self.overlay.take_tick() {
+            self.send_a_tick(tick, now);
+        }
+        for press in presses {
             match press {
                 Press::Recenter => self.recenter_on(pose.head),
                 Press::SwitchTheMic => self.mic_is_muted = !self.mic_is_muted,
@@ -352,6 +360,25 @@ impl Server {
             eyes.push(eye);
         }
         eyes
+    }
+
+    fn send_a_tick(&mut self, tick: Tick, now: PcTime) {
+        let side = match tick.in_the_left_hand {
+            true => Side::Left,
+            false => Side::Right,
+        };
+        let (strength, length_millis) = match tick.feel {
+            Feel::Touch => TOUCH_TICK,
+            Feel::Press => PRESS_TICK,
+        };
+        let buzz = Buzz {
+            side,
+            strength,
+            length_millis,
+        };
+        if let Err(error) = self.send_vibration(buzz, now) {
+            println!("could not send the menu's tick: {error:?}");
+        }
     }
 
     fn send_vibration(&mut self, buzz: Buzz, now: PcTime) -> Result<(), ServerError> {

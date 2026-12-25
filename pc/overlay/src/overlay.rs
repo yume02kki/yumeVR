@@ -38,6 +38,18 @@ pub struct Quad {
     pub color: [f32; 4],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feel {
+    Touch,
+    Press,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tick {
+    pub in_the_left_hand: bool,
+    pub feel: Feel,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Pointer {
     x: f32,
@@ -60,6 +72,7 @@ pub struct Overlay {
     right_trigger_was_pulled: bool,
     canvas: Canvas,
     picture_is_new: bool,
+    tick: Option<Tick>,
     /// From 0, not there, to 1, fully open. It moves a little with every step of the clock.
     shown: f32,
     clock_nanos: Option<u64>,
@@ -106,6 +119,7 @@ impl Overlay {
             right_trigger_was_pulled: false,
             canvas: Canvas::new(look::WIDTH, look::HEIGHT),
             picture_is_new: false,
+            tick: None,
             shown: 0.0,
             clock_nanos: None,
         }
@@ -161,7 +175,10 @@ impl Overlay {
             && let Some(place) = self.pointed
         {
             let button = page::buttons(self.page, &self.facts).swap_remove(place);
+            self.tick = Some(self.tick_of(Feel::Press));
             presses.extend(self.press(button.press));
+        } else if self.pointed.is_some() && self.pointed != pointed_before {
+            self.tick = Some(self.tick_of(Feel::Touch));
         }
         if facts != self.facts || self.pointed != pointed_before || !presses.is_empty() {
             self.facts = facts;
@@ -169,6 +186,19 @@ impl Overlay {
             self.draw();
         }
         presses
+    }
+
+    fn tick_of(&self, feel: Feel) -> Tick {
+        Tick {
+            in_the_left_hand: self.left_hand_points,
+            feel,
+        }
+    }
+
+    /// The pointing hand feels a small tick when the pointer comes onto a button, and a bigger
+    /// one when it presses one. This gives the tick out once.
+    pub fn take_tick(&mut self) -> Option<Tick> {
+        self.tick.take()
     }
 
     pub fn show_plugin(&mut self, plugin: usize) {
@@ -512,6 +542,23 @@ mod tests {
         assert_eq!(first, vec![Press::Recenter]);
         assert!(second.is_empty());
         assert!(overlay.is_open());
+    }
+
+    #[test]
+    fn the_pointing_hand_feels_a_button_once_and_feels_a_press_more() {
+        let mut overlay = opened();
+        let aimed = pointing_at(&overlay, Press::Recenter, 0.0);
+
+        overlay.step(&aimed, Facts::default());
+        let touch = overlay.take_tick();
+        overlay.step(&aimed, Facts::default());
+        let still_there = overlay.take_tick();
+        press(&mut overlay, Press::Recenter);
+        let pressed = overlay.take_tick();
+
+        assert_eq!(touch.map(|tick| tick.feel), Some(Feel::Touch));
+        assert_eq!(still_there, None);
+        assert_eq!(pressed.map(|tick| tick.feel), Some(Feel::Press));
     }
 
     #[test]

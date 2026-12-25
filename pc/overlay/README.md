@@ -14,6 +14,9 @@ It decides three things and touches no graphics card:
   menu fades in, grows a little and rises into place. Closing runs the same backwards. `move_on`
   takes the time and moves this along. The game gets its buttons back the moment you close the
   menu, not when the fading ends.
+- **What you feel.** The pointing hand gets a small tick when its pointer comes onto a button
+  and a bigger one when it presses one. `take_tick` gives it out and the server sends it as a
+  vibration.
 - **What you point at.** A ray from a controller lights up the button it hits, and pulling the
   trigger presses it. `step` returns the presses the server has to act on.
 
