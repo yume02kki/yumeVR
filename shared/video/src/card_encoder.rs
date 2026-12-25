@@ -765,7 +765,8 @@ impl CardEncoder {
 
         let mode = self.rate_control_mode();
         let uses_rate_control = mode != vk::VideoEncodeRateControlModeFlagsKHR::DISABLED;
-        let all_layers = [self.rate_control_layer()];
+        let mut h264_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        let all_layers = [self.rate_control_layer().push_next(&mut h264_layer)];
         let layers = if uses_rate_control {
             &all_layers[..]
         } else {
