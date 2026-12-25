@@ -9,11 +9,12 @@ yume-app [software] [pretend-trackers]
 `software` means the same as for `yume-server`: encode on the processor. Use it with `yume-mock`.
 `pretend-trackers` also means the same: three pretend body trackers, shown next to the controllers.
 
-- **Welcome** shows while no headset is connected, with this PC's address to type on the Quest.
-- **Ready** shows the headset's name, and the headset and both controllers with their batteries, green
-  while they are tracked. Under them is a line about
-  video, sound, the mic and running games.
-- **Pair headset** shows when an HMD asks to pair: type the PIN the HMD shows.
+- **Connect your HMD** shows while no HMD is connected, with this PC's address in case the HMD
+  does not list this PC.
+- **Ready** shows the HMD's name and a tile for the HMD, each controller and each body tracker,
+  with its battery. A device that is not tracked has a dim icon and says "off". Under them is a
+  line about video, sound, the mic and running games.
+- **Type the PIN from your HMD** shows when an HMD asks to pair: type the PIN the HMD shows.
 - The ☰ menu opens the tracker screen and exits. "Only paired headsets" switches on and off
   whether an HMD that never paired may connect, and "Forget paired headsets" removes every key. Rows that say "Not built yet" do nothing.
 - **Pair tracker** only explains that Vive trackers are not supported yet (#36).
