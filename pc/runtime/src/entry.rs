@@ -8,16 +8,20 @@ use crate::log::log;
 use crate::runtime::{
     API_VERSION, EYE_COUNT, EYE_HEIGHT, EYE_WIDTH, HALF_FIELD_OF_VIEW, MAX_LAYERS,
     MAX_SWAPCHAIN_HEIGHT, MAX_SWAPCHAIN_WIDTH, REFERENCE_SPACES, RUNTIME_NAME, RUNTIME_VERSION,
-    Runtime, SYSTEM_NAME, Synced, VULKAN_EXTENSION,
+    Runtime, SYSTEM_NAME, Synced, VULKAN_EXTENSION, VULKAN_EXTENSION_2,
 };
 use crate::swapchains::{FORMATS, LayerView, SwapchainRequest};
 use crate::text::{copy_into, read_from};
 use crate::unsupported::{Stub, stub_for};
+use crate::vulkan_setup;
+use ash::vk;
+use ash::vk::Handle as _;
 use openxr_sys as xr;
 use openxr_sys::Handle;
 use openxr_sys::pfn::VoidFunction;
-use openxr_sys::platform::{VkInstance, VkPhysicalDevice};
+use openxr_sys::platform::{VkDevice, VkInstance, VkPhysicalDevice};
 use std::ffi::{CStr, c_char};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use yume_ipc::default_socket_path;
@@ -25,10 +29,6 @@ use yume_ipc::default_socket_path;
 const LOADER_INTERFACE_VERSION: u32 = 1;
 const VULKAN_SUCCESS: i32 = 0;
 const VULKAN_INCOMPLETE: i32 = 5;
-const VULKAN_INSTANCE_EXTENSIONS: &str =
-    "VK_KHR_get_physical_device_properties2 VK_KHR_external_memory_capabilities";
-const VULKAN_DEVICE_EXTENSIONS: &str = "VK_KHR_external_memory VK_KHR_external_memory_fd \
-     VK_KHR_get_memory_requirements2 VK_KHR_dedicated_allocation";
 
 static RUNTIME: LazyLock<Mutex<Runtime>> =
     LazyLock::new(|| Mutex::new(Runtime::new(default_socket_path())));
@@ -43,6 +43,8 @@ unsafe extern "system" {
 }
 
 static GRAPHICS: Mutex<Option<Graphics>> = Mutex::new(None);
+
+static VULKAN_INSTANCE_WE_MADE: AtomicU64 = AtomicU64::new(0);
 
 static CLOCK_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -162,6 +164,10 @@ fn built_function(name: &str) -> Option<*const ()> {
         "xrGetVulkanInstanceExtensionsKHR" => get_vulkan_instance_extensions as *const (),
         "xrGetVulkanDeviceExtensionsKHR" => get_vulkan_device_extensions as *const (),
         "xrGetVulkanGraphicsDeviceKHR" => get_vulkan_graphics_device as *const (),
+        "xrGetVulkanGraphicsRequirements2KHR" => get_vulkan_graphics_requirements as *const (),
+        "xrCreateVulkanInstanceKHR" => create_vulkan_instance as *const (),
+        "xrCreateVulkanDeviceKHR" => create_vulkan_device as *const (),
+        "xrGetVulkanGraphicsDevice2KHR" => get_vulkan_graphics_device_2 as *const (),
         "xrCreateSession" => create_session as *const (),
         "xrDestroySession" => destroy_session as *const (),
         "xrGetSystemProperties" => get_system_properties as *const (),
@@ -254,13 +260,15 @@ unsafe extern "system" fn enumerate_instance_extension_properties(
     count_output: *mut u32,
     properties: *mut xr::ExtensionProperties,
 ) -> xr::Result {
-    let properties = match unsafe { output_slice(1, capacity, count_output, properties) } {
+    let properties = match unsafe { output_slice(2, capacity, count_output, properties) } {
         Ok(Some(properties)) => properties,
         Ok(None) => return xr::Result::SUCCESS,
         Err(error) => return error,
     };
     copy_into(&mut properties[0].extension_name, VULKAN_EXTENSION);
     properties[0].extension_version = xr::KHR_vulkan_enable_SPEC_VERSION;
+    copy_into(&mut properties[1].extension_name, VULKAN_EXTENSION_2);
+    properties[1].extension_version = xr::KHR_vulkan_enable2_SPEC_VERSION;
     xr::Result::SUCCESS
 }
 
@@ -476,7 +484,8 @@ unsafe extern "system" fn get_vulkan_instance_extensions(
     if let Err(error) = runtime().check_system(instance.into_raw(), system_id.into_raw()) {
         return error;
     }
-    unsafe { write_text(VULKAN_INSTANCE_EXTENSIONS, capacity, count_output, buffer) }
+    let names = vulkan_setup::as_one_text(&vulkan_setup::INSTANCE_EXTENSIONS);
+    unsafe { write_text(&names, capacity, count_output, buffer) }
 }
 
 unsafe extern "system" fn get_vulkan_device_extensions(
@@ -489,7 +498,8 @@ unsafe extern "system" fn get_vulkan_device_extensions(
     if let Err(error) = runtime().check_system(instance.into_raw(), system_id.into_raw()) {
         return error;
     }
-    unsafe { write_text(VULKAN_DEVICE_EXTENSIONS, capacity, count_output, buffer) }
+    let names = vulkan_setup::as_one_text(&vulkan_setup::DEVICE_EXTENSIONS);
+    unsafe { write_text(&names, capacity, count_output, buffer) }
 }
 
 unsafe extern "system" fn get_vulkan_graphics_device(
@@ -507,14 +517,128 @@ unsafe extern "system" fn get_vulkan_graphics_device(
     if let Err(error) = runtime().check_system(instance.into_raw(), system_id.into_raw()) {
         return error;
     }
+    match unsafe { first_physical_device(vk_instance) } {
+        Some(first_device) => {
+            *vk_physical_device = first_device;
+            xr::Result::SUCCESS
+        }
+        None => xr::Result::ERROR_RUNTIME_FAILURE,
+    }
+}
+
+unsafe fn first_physical_device(vk_instance: VkInstance) -> Option<VkPhysicalDevice> {
     let mut count = 1;
     let mut first_device: VkPhysicalDevice = std::ptr::null();
     let result = unsafe { vkEnumeratePhysicalDevices(vk_instance, &mut count, &mut first_device) };
     let worked = result == VULKAN_SUCCESS || result == VULKAN_INCOMPLETE;
     if !worked || count == 0 {
-        return xr::Result::ERROR_RUNTIME_FAILURE;
+        return None;
     }
-    *vk_physical_device = first_device;
+    Some(first_device)
+}
+
+unsafe extern "system" fn get_vulkan_graphics_device_2(
+    instance: xr::Instance,
+    get_info: *const xr::VulkanGraphicsDeviceGetInfoKHR,
+    vk_physical_device: *mut VkPhysicalDevice,
+) -> xr::Result {
+    let Some(get_info) = (unsafe { get_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let system_id = get_info.system_id;
+    let vk_instance = get_info.vulkan_instance;
+    unsafe { get_vulkan_graphics_device(instance, system_id, vk_instance, vk_physical_device) }
+}
+
+unsafe extern "system" fn create_vulkan_instance(
+    instance: xr::Instance,
+    create_info: *const xr::VulkanInstanceCreateInfoKHR,
+    vulkan_instance: *mut VkInstance,
+    vulkan_result: *mut i32,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let vulkan_info = create_info
+        .vulkan_create_info
+        .cast::<vk::InstanceCreateInfo>();
+    let (Some(get_function), Some(vulkan_info), Some(vulkan_instance), Some(vulkan_result)) = (
+        create_info.pfn_get_instance_proc_addr,
+        unsafe { vulkan_info.as_ref() },
+        unsafe { vulkan_instance.as_mut() },
+        unsafe { vulkan_result.as_mut() },
+    ) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let system = create_info.system_id.into_raw();
+    if let Err(error) = runtime().check_system(instance.into_raw(), system) {
+        return error;
+    }
+    let allocator = create_info.vulkan_allocator.cast();
+    match unsafe { vulkan_setup::create_instance(get_function, vulkan_info, allocator) } {
+        Ok(made) => {
+            VULKAN_INSTANCE_WE_MADE.store(made.as_raw(), Ordering::Relaxed);
+            *vulkan_instance = made.as_raw() as VkInstance;
+            *vulkan_result = VULKAN_SUCCESS;
+        }
+        Err(error) => {
+            log(&format!(
+                "Vulkan could not make the game's instance: {error:?}"
+            ));
+            *vulkan_result = error.as_raw();
+        }
+    }
+    xr::Result::SUCCESS
+}
+
+unsafe extern "system" fn create_vulkan_device(
+    instance: xr::Instance,
+    create_info: *const xr::VulkanDeviceCreateInfoKHR,
+    vulkan_device: *mut VkDevice,
+    vulkan_result: *mut i32,
+) -> xr::Result {
+    let Some(create_info) = (unsafe { create_info.as_ref() }) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let vulkan_info = create_info
+        .vulkan_create_info
+        .cast::<vk::DeviceCreateInfo>();
+    let (Some(get_function), Some(vulkan_info), Some(vulkan_device), Some(vulkan_result)) = (
+        create_info.pfn_get_instance_proc_addr,
+        unsafe { vulkan_info.as_ref() },
+        unsafe { vulkan_device.as_mut() },
+        unsafe { vulkan_result.as_mut() },
+    ) else {
+        return xr::Result::ERROR_VALIDATION_FAILURE;
+    };
+    let system = create_info.system_id.into_raw();
+    if let Err(error) = runtime().check_system(instance.into_raw(), system) {
+        return error;
+    }
+    let vulkan_instance = vk::Instance::from_raw(VULKAN_INSTANCE_WE_MADE.load(Ordering::Relaxed));
+    let physical_device = vk::PhysicalDevice::from_raw(create_info.vulkan_physical_device as u64);
+    let allocator = create_info.vulkan_allocator.cast();
+    let made = unsafe {
+        vulkan_setup::create_device(
+            get_function,
+            vulkan_instance,
+            physical_device,
+            vulkan_info,
+            allocator,
+        )
+    };
+    match made {
+        Ok(made) => {
+            *vulkan_device = made.as_raw() as VkDevice;
+            *vulkan_result = VULKAN_SUCCESS;
+        }
+        Err(error) => {
+            log(&format!(
+                "Vulkan could not make the game's device: {error:?}"
+            ));
+            *vulkan_result = error.as_raw();
+        }
+    }
     xr::Result::SUCCESS
 }
 
@@ -1512,26 +1636,29 @@ mod tests {
             unsafe { enumerate_instance_extension_properties(null(), 0, &mut count, null_mut()) };
 
         assert_eq!(result, xr::Result::SUCCESS);
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
     }
 
     #[test]
-    fn the_one_extension_is_the_vulkan_one() {
+    fn both_vulkan_extensions_are_offered() {
         let mut count = 0;
-        let mut properties = xr::ExtensionProperties {
+        let empty = xr::ExtensionProperties {
             ty: xr::StructureType::EXTENSION_PROPERTIES,
             next: null_mut(),
             extension_name: [0; xr::MAX_EXTENSION_NAME_SIZE],
             extension_version: 0,
         };
+        let mut properties = [empty, empty];
 
         let result = unsafe {
-            enumerate_instance_extension_properties(null(), 1, &mut count, &mut properties)
+            enumerate_instance_extension_properties(null(), 2, &mut count, properties.as_mut_ptr())
         };
 
-        let name = unsafe { CStr::from_ptr(properties.extension_name.as_ptr()) };
+        let first = unsafe { CStr::from_ptr(properties[0].extension_name.as_ptr()) };
+        let second = unsafe { CStr::from_ptr(properties[1].extension_name.as_ptr()) };
         assert_eq!(result, xr::Result::SUCCESS);
-        assert_eq!(name.to_str().unwrap(), "XR_KHR_vulkan_enable");
+        assert_eq!(first.to_str().unwrap(), "XR_KHR_vulkan_enable");
+        assert_eq!(second.to_str().unwrap(), "XR_KHR_vulkan_enable2");
     }
 
     #[test]

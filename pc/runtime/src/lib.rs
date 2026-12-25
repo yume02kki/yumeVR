@@ -1,5 +1,5 @@
-//! The OpenXR library a game loads. Only entry.rs talks to the game and only graphics.rs talks to
-//! Vulkan, so only those two files have unsafe code.
+//! The OpenXR library a game loads. Only entry.rs talks to the game, and only graphics.rs and
+//! vulkan_setup.rs talk to Vulkan, so only those three files have unsafe code.
 
 mod actions;
 mod bindings;
@@ -15,3 +15,4 @@ mod spaces;
 mod swapchains;
 mod text;
 mod unsupported;
+mod vulkan_setup;

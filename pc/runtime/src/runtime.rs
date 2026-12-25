@@ -22,6 +22,7 @@ pub const RUNTIME_NAME: &str = "yumeVR";
 pub const RUNTIME_VERSION: xr::Version = xr::Version::new(0, 1, 0);
 pub const API_VERSION: xr::Version = xr::Version::new(1, 0, 34);
 pub const VULKAN_EXTENSION: &str = "XR_KHR_vulkan_enable";
+pub const VULKAN_EXTENSION_2: &str = "XR_KHR_vulkan_enable2";
 pub const HMD_SYSTEM: u64 = 1;
 pub const EYE_COUNT: usize = 2;
 pub const EYE_WIDTH: u32 = 1832;
@@ -245,7 +246,7 @@ impl Runtime {
             return Err(xr::Result::ERROR_API_VERSION_UNSUPPORTED);
         }
         for extension in extensions {
-            if extension != VULKAN_EXTENSION {
+            if extension != VULKAN_EXTENSION && extension != VULKAN_EXTENSION_2 {
                 log(&format!(
                     "the game asked for {extension}, which is not built"
                 ));
