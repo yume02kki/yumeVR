@@ -5,10 +5,13 @@ pub const PROTOCOL_VERSION: u8 = 1;
 pub const HEADER_SIZE: usize = 20;
 pub const MAX_PAYLOAD_SIZE: usize = 1380;
 
+const SEALED_BIT: u8 = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     pub counter: u32,
     pub message_type: MessageType,
+    pub sealed: bool,
     pub timestamp_nanos: u64,
     pub chunk_index: u16,
     pub total_chunks: u16,
@@ -30,6 +33,9 @@ impl Header {
         bytes[0] = PROTOCOL_VERSION;
         bytes[1..5].copy_from_slice(&self.counter.to_le_bytes());
         bytes[5] = self.message_type.to_byte();
+        if self.sealed {
+            bytes[5] |= SEALED_BIT;
+        }
         bytes[6..14].copy_from_slice(&self.timestamp_nanos.to_le_bytes());
         bytes[14..16].copy_from_slice(&self.chunk_index.to_le_bytes());
         bytes[16..18].copy_from_slice(&self.total_chunks.to_le_bytes());
@@ -44,12 +50,13 @@ impl Header {
         if bytes[0] != PROTOCOL_VERSION {
             return Err(HeaderError::WrongVersion(bytes[0]));
         }
-        let Some(message_type) = MessageType::from_byte(bytes[5]) else {
+        let Some(message_type) = MessageType::from_byte(bytes[5] & !SEALED_BIT) else {
             return Err(HeaderError::UnknownMessageType(bytes[5]));
         };
         let header = Header {
             counter: read_u32(bytes, 1),
             message_type,
+            sealed: bytes[5] & SEALED_BIT != 0,
             timestamp_nanos: read_u64(bytes, 6),
             chunk_index: read_u16(bytes, 14),
             total_chunks: read_u16(bytes, 16),
@@ -77,6 +84,7 @@ mod tests {
     const SAMPLE: Header = Header {
         counter: 0x0403_0201,
         message_type: MessageType::Pose,
+        sealed: false,
         timestamp_nanos: 0x0807_0605_0403_0201,
         chunk_index: 2,
         total_chunks: 3,
@@ -172,5 +180,18 @@ mod tests {
         };
 
         assert_eq!(Header::from_bytes(&longest.to_bytes()), Ok(longest));
+    }
+
+    #[test]
+    fn a_sealed_message_sets_the_top_bit_of_the_type() {
+        let sealed = Header {
+            sealed: true,
+            ..SAMPLE
+        };
+
+        let bytes = sealed.to_bytes();
+
+        assert_eq!(bytes[5], 128 + MessageType::Pose.to_byte());
+        assert_eq!(Header::from_bytes(&bytes), Ok(sealed));
     }
 }

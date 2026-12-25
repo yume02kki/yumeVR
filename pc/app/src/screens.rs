@@ -2,6 +2,7 @@ use crate::app::{Screen, Shown, Wish};
 use crate::draw::{clickable, line_across, outline, text, text_ending_at, text_in_the_middle};
 use crate::icons::{Icon, icon};
 use crate::look;
+use crate::server_thread::Command;
 use eframe::egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use std::net::UdpSocket;
 use yume_net::DEFAULT_UDP_PORT;
@@ -13,6 +14,8 @@ const LINE_Y: f32 = 122.0;
 const MENU_ROW_HEIGHT: f32 = 36.0;
 const MENU_WIDTH: f32 = 360.0;
 const FOOTER_FROM_BOTTOM: f32 = 30.0;
+const PIN_PLACES: usize = 4;
+const PIN_BOX: f32 = 44.0;
 
 pub fn pc_address() -> String {
     let found = UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
@@ -97,6 +100,10 @@ pub fn status(ui: &Ui, shown: &Shown, height: f32) -> Wish {
         heading(ui, "Starting", "One moment");
         return Wish::Nothing;
     };
+    if report.pairing.waiting_for_a_pin {
+        pair_headset(ui, shown, report);
+        return Wish::Nothing;
+    }
     if !report.status.hmd_connected {
         heading(ui, "Welcome", "Please connect your VR headset");
         small_text(
@@ -119,6 +126,40 @@ pub fn status(ui: &Ui, shown: &Shown, height: f32) -> Wish {
     wish
 }
 
+fn pair_headset(ui: &Ui, shown: &Shown, report: &Report) {
+    heading(ui, "Pair headset", "Type the PIN shown in the headset");
+    let typed: Vec<char> = shown.pin_typed.chars().collect();
+    for place in 0..PIN_PLACES {
+        let left = look::SIDE + place as f32 * (PIN_BOX + 10.0);
+        let area = Rect::from_min_size(pos2(left, LINE_Y + 18.0), vec2(PIN_BOX, PIN_BOX));
+        let is_next = place == typed.len();
+        outline(
+            ui,
+            area,
+            match is_next {
+                true => look::BLUE,
+                false => look::STRONG_LINE,
+            },
+        );
+        if let Some(digit) = typed.get(place) {
+            text_in_the_middle(
+                ui,
+                area.center(),
+                &digit.to_string(),
+                look::semibold(24.0),
+                look::TEXT,
+            );
+        }
+    }
+    if report.pairing.wrong_tries > 0 {
+        small_text(
+            ui,
+            LINE_Y + 30.0 + PIN_BOX,
+            "That PIN was wrong. Type the PIN the headset shows now.",
+        );
+    }
+}
+
 fn connection_words(report: &Report) -> String {
     let name = match &report.devices {
         Some(devices) if !devices.name.is_empty() => devices.name.as_str(),
@@ -127,9 +168,16 @@ fn connection_words(report: &Report) -> String {
     match report.status.clock_check {
         Some(clock_check) => {
             let millis = clock_check.round_trip_nanos as f64 / 1_000_000.0;
-            format!("{name} · 90 Hz · {millis:.0} ms")
+            format!("{name} · 90 Hz · {millis:.0} ms{}", sealed_words(report))
         }
-        None => format!("{name} · 90 Hz"),
+        None => format!("{name} · 90 Hz{}", sealed_words(report)),
+    }
+}
+
+fn sealed_words(report: &Report) -> &'static str {
+    match report.pairing.sealed {
+        true => " · encrypted",
+        false => "",
     }
 }
 
@@ -281,6 +329,10 @@ pub fn menu(ui: &Ui, shown: &Shown) -> Wish {
         Some(report) if report.encodes_on_the_card => "Graphics card",
         _ => "Processor",
     };
+    let (only_paired, paired_hmds) = match &shown.report {
+        Some(report) => (report.pairing.required, report.pairing.paired_hmds),
+        None => (false, 0),
+    };
     let rows = [
         MenuRow {
             words: "Devices",
@@ -302,6 +354,22 @@ pub fn menu(ui: &Ui, shown: &Shown) -> Wish {
             words: "Video",
             hint: String::from(video),
             wish: None,
+        },
+        MenuRow {
+            words: "Only paired headsets",
+            hint: String::from(match only_paired {
+                true => "On",
+                false => "Off",
+            }),
+            wish: Some(Wish::Tell(Command::AllowOnlyPairedHmds(!only_paired))),
+        },
+        MenuRow {
+            words: "Forget paired headsets",
+            hint: format!("{paired_hmds} paired"),
+            wish: match paired_hmds {
+                0 => None,
+                _ => Some(Wish::Tell(Command::ForgetEveryHmd)),
+            },
         },
         not_built("Use yumeVR for OpenXR games"),
         not_built("Use yumeVR for SteamVR games"),

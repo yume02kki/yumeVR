@@ -125,9 +125,15 @@ impl Unfinished {
 }
 
 fn decode(header: &Header, body: &[u8]) -> Result<Option<Received>, PacketError> {
-    let message = match Message::from_body(header.message_type, body) {
-        Ok(message) => message,
-        Err(error) => return Err(PacketError::Body(error)),
+    let message = match header.sealed {
+        true => Message::Sealed {
+            message_type: header.message_type,
+            sealed_body: body.to_vec(),
+        },
+        false => match Message::from_body(header.message_type, body) {
+            Ok(message) => message,
+            Err(error) => return Err(PacketError::Body(error)),
+        },
     };
     Ok(Some(Received {
         counter: header.counter,

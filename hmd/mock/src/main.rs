@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use window::PictureWindow;
 use yume_common::HmdTime;
 use yume_net::{Connection, DEFAULT_UDP_PORT, UdpLink};
+use yume_pairing::{HmdSide, Pin, config_file, random_bytes, read_keys, write_keys};
 
+const PAIR: &str = "pair";
+const KEY_FILE: &str = "mock_hmd";
 const STEP_PAUSE: Duration = Duration::from_millis(1);
 const REPORT_INTERVAL_NANOS: u64 = 1_000_000_000;
 const WINDOW_REFRESH_NANOS: u64 = 1_000_000_000 / 90;
@@ -18,7 +21,7 @@ const WINDOW_REFRESH_NANOS: u64 = 1_000_000_000 / 90;
 fn main() {
     let Some(pc_address) = pc_address_from_arguments() else {
         println!(
-            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm] [mic.wav] [muted]"
+            "usage: yume-mock [PC address, such as 192.168.1.20:{DEFAULT_UDP_PORT}] [picture.ppm] [mic.wav] [muted] [pair]"
         );
         return;
     };
@@ -46,8 +49,39 @@ fn main() {
         }
     }
     mock.set_muted(std::env::args().any(|argument| argument == "muted"));
+    if std::env::args().any(|argument| argument == PAIR) {
+        mock.talk_only_sealed(hmd_side_from_the_key_file());
+    }
     println!("yume-mock is sending poses to {pc_address}");
     run(mock, picture_path);
+}
+
+fn hmd_side_from_the_key_file() -> HmdSide {
+    match read_keys(&config_file(KEY_FILE)).first() {
+        Some(stored) => {
+            println!("this mock has paired before, so it asks for no PIN");
+            HmdSide::new(stored.hmd_id, Some(stored.key))
+        }
+        None => HmdSide::new(random_bytes(), None),
+    }
+}
+
+fn show_pairing_news(mock: &mut Mock, pin_shown: &mut Option<Pin>) {
+    let pin = mock.pin_to_show();
+    if pin != *pin_shown
+        && let Some(pin) = pin
+    {
+        println!("type this PIN on the PC: {}", pin.as_text());
+    }
+    *pin_shown = pin;
+    let Some(new_pairing) = mock.take_new_pairing() else {
+        return;
+    };
+    let path = config_file(KEY_FILE);
+    match write_keys(&path, &[new_pairing]) {
+        Ok(()) => println!("paired with the PC, the key is in {}", path.display()),
+        Err(error) => println!("paired, but could not save the key: {error}"),
+    }
 }
 
 fn argument_ending_with(ending: &str) -> Option<String> {
@@ -63,7 +97,10 @@ fn sound_from(path: &str) -> Result<yume_audio::Sound, String> {
 
 fn pc_address_from_arguments() -> Option<SocketAddr> {
     let is_an_address = |argument: &String| {
-        !argument.ends_with(".ppm") && !argument.ends_with(".wav") && argument != "muted"
+        !argument.ends_with(".ppm")
+            && !argument.ends_with(".wav")
+            && argument != "muted"
+            && argument != PAIR
     };
     let address = match std::env::args().skip(1).find(is_an_address) {
         Some(argument) => argument,
@@ -77,11 +114,13 @@ fn run(mut mock: Mock, picture_path: Option<String>) {
     let mut last_report = HmdTime::from_nanos(0);
     let mut last_refresh = HmdTime::from_nanos(0);
     let mut window = open_window();
+    let mut pin_shown = None;
     loop {
         let now = HmdTime::from_nanos(started.elapsed().as_nanos() as u64);
         if let Err(error) = mock.step(now) {
             println!("network error: {error:?}");
         }
+        show_pairing_news(&mut mock, &mut pin_shown);
         if now.nanos_since(last_report) >= REPORT_INTERVAL_NANOS {
             println!("{}", report_line(&mock, now));
             save_newest_picture(&mock, &picture_path);
@@ -98,10 +137,10 @@ fn run(mut mock: Mock, picture_path: Option<String>) {
 }
 
 fn report_line(mock: &Mock, now: HmdTime) -> String {
-    let pc = if mock.is_connected(now) {
-        "connected"
-    } else {
-        "none"
+    let pc = match (mock.is_connected(now), mock.is_sealed()) {
+        (true, true) => "connected, sealed",
+        (true, false) => "connected",
+        (false, _) => "none",
     };
     let size = match mock.newest_picture() {
         Some(picture) => format!("{}x{}", picture.width(), picture.height()),

@@ -1,4 +1,5 @@
-use std::thread::sleep;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 use yume_net::DEFAULT_UDP_PORT;
 use yume_server::{RunningServer, Setup, status_line};
@@ -6,23 +7,37 @@ use yume_server::{RunningServer, Setup, status_line};
 const STEP_PAUSE: Duration = Duration::from_millis(1);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const SOFTWARE: &str = "software";
+const ONLY_PAIRED: &str = "only-paired";
 
 fn main() {
     let Some(port) = port_from_arguments() else {
-        println!("usage: yume-server [port] [software]");
+        println!("usage: yume-server [port] [software] [only-paired]");
         return;
     };
     let setup = Setup {
         port,
-        software: software_was_asked_for(),
+        software: was_asked_for(SOFTWARE),
+        only_paired_hmds: was_asked_for(ONLY_PAIRED),
     };
     let mut running = match RunningServer::start(setup) {
         Ok(running) => running,
         Err(why) => return println!("{why}"),
     };
+    let typed_lines = lines_typed_in_the_terminal();
+    let mut was_waiting_for_a_pin = false;
     let mut last_status = Instant::now();
     loop {
         running.step();
+        let waiting_for_a_pin = running.report().pairing.waiting_for_a_pin;
+        if waiting_for_a_pin && !was_waiting_for_a_pin {
+            println!("an HMD asks to pair: type the PIN it shows and press Enter");
+        }
+        was_waiting_for_a_pin = waiting_for_a_pin;
+        if let Ok(line) = typed_lines.try_recv()
+            && !running.type_pin(&line)
+        {
+            println!("a PIN is 4 digits");
+        }
         if last_status.elapsed() >= STATUS_INTERVAL {
             print_status(&running);
             last_status = Instant::now();
@@ -37,23 +52,37 @@ fn print_status(running: &RunningServer) {
         true => "a game",
         false => "the test picture",
     };
+    let sealed = match report.pairing.sealed {
+        true => " | sealed",
+        false => "",
+    };
     println!(
-        "{} | games: {} | showing: {showing}",
+        "{}{sealed} | games: {} | showing: {showing}",
         status_line(&report.status),
         report.games
     );
 }
 
-fn software_was_asked_for() -> bool {
-    std::env::args()
-        .skip(1)
-        .any(|argument| argument == SOFTWARE)
+fn lines_typed_in_the_terminal() -> Receiver<String> {
+    let (sender, receiver) = channel();
+    thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    receiver
+}
+
+fn was_asked_for(word: &str) -> bool {
+    std::env::args().skip(1).any(|argument| argument == word)
 }
 
 fn port_from_arguments() -> Option<u16> {
     let mut others = std::env::args()
         .skip(1)
-        .filter(|argument| argument != SOFTWARE);
+        .filter(|argument| argument != SOFTWARE && argument != ONLY_PAIRED);
     match others.next() {
         Some(argument) => argument.parse().ok(),
         None => Some(DEFAULT_UDP_PORT),

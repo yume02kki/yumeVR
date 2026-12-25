@@ -6,4 +6,5 @@ pub enum BodyError {
     UnknownVideoFormat(u8),
     BatteryOutOfRange(u8),
     NameIsNotText,
+    NotYesOrNo(u8),
 }

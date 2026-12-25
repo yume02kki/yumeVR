@@ -3,7 +3,7 @@
 The PC side. It connects the modules together.
 
 ```
-yume-server [port] [software]
+yume-server [port] [software] [only-paired]
 ```
 
 At the start it tries to encode games on the graphics card at the HMD's real size (3664x1920).
@@ -33,3 +33,12 @@ The server makes three sound devices with `pactl`, so it needs PipeWire or Pulse
 - If the devices can't be made, the server says why and runs without sound.
 
 Pick `yumeVR-microphone` as the microphone in the game or voice chat app.
+
+## Pairing
+
+When an HMD asks to pair, the server says so. Type the PIN the HMD shows into the terminal and
+press Enter. After that the two keep a key (`~/.config/yumevr/paired_hmds`), every message between
+them is sealed, and the HMD comes back without a PIN.
+
+`only-paired` makes the server ignore every HMD that has not paired. Without it, an HMD that
+never paired still connects, unsealed. The window's menu has the same switch and remembers it.

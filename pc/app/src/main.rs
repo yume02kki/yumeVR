@@ -15,6 +15,7 @@ use yume_server::Setup;
 fn main() {
     let setup = Setup {
         port: DEFAULT_UDP_PORT,
+        only_paired_hmds: false,
         software: std::env::args().any(|argument| argument == "software"),
     };
     let shared = server_thread::start(setup);

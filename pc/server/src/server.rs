@@ -8,7 +8,8 @@ use yume_audio::AudioError;
 use yume_common::{PcTime, Pose};
 use yume_compositor::Compositor;
 use yume_ipc::{Buzz, GameEvent, Hand, Side, Tracking};
-use yume_net::{Connection, NetError};
+use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
+use yume_pairing::{PcSide, Pin, StoredKey};
 use yume_protocol::{
     Controller, DeviceStatus, Message, PoseMessage, Received, Vibration, VideoFrame,
 };
@@ -21,8 +22,21 @@ pub enum ServerError {
     Audio(AudioError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingStatus {
+    pub required: bool,
+    pub waiting_for_a_pin: bool,
+    pub wrong_tries: u32,
+    pub paired_hmds: usize,
+    pub sealed: bool,
+}
+
 pub struct Server {
     connection: Connection,
+    pairing: PcSide,
+    pairing_required: bool,
+    paired_hmds_changed: bool,
+    session_started: Option<PcTime>,
     video: VideoStream,
     games: Games,
     sound: SoundStreams,
@@ -40,6 +54,10 @@ impl Server {
     pub fn new(connection: Connection) -> Result<Server, ServerError> {
         Ok(Server {
             connection,
+            pairing: PcSide::new(Vec::new()),
+            pairing_required: false,
+            paired_hmds_changed: false,
+            session_started: None,
             video: VideoStream::new().map_err(ServerError::Video)?,
             games: Games::new(None),
             sound: SoundStreams::new().map_err(ServerError::Audio)?,
@@ -52,6 +70,48 @@ impl Server {
             device_status_counter: None,
             bad_packets: 0,
         })
+    }
+
+    pub fn use_paired_hmds(&mut self, paired: Vec<StoredKey>) {
+        self.pairing = PcSide::new(paired);
+    }
+
+    pub fn require_pairing(&mut self, required: bool) {
+        self.pairing_required = required;
+        self.connection.accept_only_sealed(required);
+    }
+
+    pub fn type_pin(&mut self, pin: Pin, now: PcTime) -> Result<(), ServerError> {
+        let Some(answer) = self.pairing.type_pin(pin, now.as_nanos()) else {
+            return Ok(());
+        };
+        let sent = self.connection.send(&answer, now.as_nanos());
+        sent.map_err(ServerError::Net)
+    }
+
+    pub fn forget_every_hmd(&mut self) {
+        self.pairing.forget_every_hmd();
+        self.connection.end_session();
+        self.session_started = None;
+        self.paired_hmds_changed = true;
+    }
+
+    pub fn paired_hmds(&self) -> &[StoredKey] {
+        self.pairing.paired()
+    }
+
+    pub fn take_paired_hmds_changed(&mut self) -> bool {
+        std::mem::take(&mut self.paired_hmds_changed)
+    }
+
+    pub fn pairing_status(&self) -> PairingStatus {
+        PairingStatus {
+            required: self.pairing_required,
+            waiting_for_a_pin: self.pairing.is_waiting_for_a_pin(),
+            wrong_tries: self.pairing.wrong_tries(),
+            paired_hmds: self.pairing.paired().len(),
+            sealed: self.connection.is_sealed(),
+        }
     }
 
     pub fn use_sound_devices(&mut self, sound_devices: SoundDevices) {
@@ -134,6 +194,7 @@ impl Server {
             self.device_status_counter = None;
         }
         self.receive_everything(now).map_err(ServerError::Net)?;
+        self.keep_pairing_going(now).map_err(ServerError::Net)?;
         self.move_sound(now).map_err(ServerError::Net)?;
         self.send_video_if_due(now)
     }
@@ -203,7 +264,7 @@ impl Server {
     fn receive_everything(&mut self, now: PcTime) -> Result<(), NetError> {
         loop {
             match self.connection.poll(now.as_nanos()) {
-                Ok(Some(received)) => self.handle(received),
+                Ok(Some(received)) => self.handle(received, now)?,
                 Ok(None) => return Ok(()),
                 Err(NetError::BadPacket(_)) => self.bad_packets += 1,
                 Err(error) => return Err(error),
@@ -211,7 +272,51 @@ impl Server {
         }
     }
 
-    fn handle(&mut self, received: Received) {
+    fn handle(&mut self, received: Received, now: PcTime) -> Result<(), NetError> {
+        if received.message.message_type().is_sent_before_a_session() {
+            return self.handle_pairing(&received.message, now);
+        }
+        self.handle_in_a_session(received);
+        Ok(())
+    }
+
+    fn handle_pairing(&mut self, message: &Message, now: PcTime) -> Result<(), NetError> {
+        let session_is_alive = self.session_is_alive(now);
+        let answer = self.pairing.handle(message, session_is_alive);
+        if answer.newly_paired {
+            self.paired_hmds_changed = true;
+        }
+        if let Some(session) = answer.session {
+            self.connection.start_session(session);
+            self.session_started = Some(now);
+        }
+        match answer.send {
+            Some(message) => self.connection.send(&message, now.as_nanos()),
+            None => Ok(()),
+        }
+    }
+
+    fn session_is_alive(&self, now: PcTime) -> bool {
+        self.connection.is_sealed() && self.connection.is_connected(now.as_nanos())
+    }
+
+    fn keep_pairing_going(&mut self, now: PcTime) -> Result<(), NetError> {
+        if let Some(answer_again) = self.pairing.step(now.as_nanos()) {
+            self.connection.send(&answer_again, now.as_nanos())?;
+        }
+        let Some(session_started) = self.session_started else {
+            return Ok(());
+        };
+        let session_age = now.as_nanos().saturating_sub(session_started.as_nanos());
+        if session_age > SILENCE_LIMIT_NANOS && !self.connection.is_connected(now.as_nanos()) {
+            self.connection.end_session();
+            self.pairing.the_session_ended();
+            self.session_started = None;
+        }
+        Ok(())
+    }
+
+    fn handle_in_a_session(&mut self, received: Received) {
         if let Message::MicSound { opus } = received.message {
             self.sound.add_mic_sound(opus, received.counter);
             return;
@@ -308,7 +413,8 @@ mod tests {
     use super::*;
     use yume_common::ControllerState;
     use yume_net::{FakeLink, FakeNetwork, PacketLink};
-    use yume_protocol::split_into_packets;
+    use yume_pairing::HmdSide;
+    use yume_protocol::{SessionAnswer, split_into_packets};
     use yume_video::Decoder;
 
     const SECOND: u64 = 1_000_000_000;
@@ -667,5 +773,174 @@ mod tests {
         server.step(at(3_000_000_000)).unwrap();
 
         assert!(server.device_status().is_none());
+    }
+
+    fn pair(server: &mut Server, hmd: &mut Connection, hmd_side: &mut HmdSide) {
+        let pin = hmd_side.pin_to_show().unwrap();
+        hmd.send(&hmd_side.step(0).unwrap(), 0).unwrap();
+        server.step(at(0)).unwrap();
+        assert!(server.pairing_status().waiting_for_a_pin);
+        server.type_pin(pin, at(0)).unwrap();
+        let answer = hmd.poll(0).unwrap().unwrap();
+        let result = hmd_side.handle(&answer.message).send.unwrap();
+        hmd.send(&result, 0).unwrap();
+        server.step(at(0)).unwrap();
+    }
+
+    fn start_session(
+        server: &mut Server,
+        hmd: &mut Connection,
+        hmd_side: &mut HmdSide,
+        now_nanos: u64,
+    ) {
+        hmd.send(&hmd_side.step(now_nanos).unwrap(), now_nanos)
+            .unwrap();
+        server.step(at(now_nanos)).unwrap();
+        let answer = pairing_message_received_by(hmd, now_nanos);
+        let session = hmd_side.handle(&answer).session.unwrap();
+        hmd.start_session(session);
+    }
+
+    fn pairing_message_received_by(hmd: &mut Connection, now_nanos: u64) -> Message {
+        loop {
+            let received = hmd.poll(now_nanos).unwrap().unwrap();
+            if received.message.message_type().is_sent_before_a_session() {
+                return received.message;
+            }
+        }
+    }
+
+    fn strict_server_and_hmd() -> (Server, Connection, HmdSide) {
+        let (mut server, mut hmd) = server_and_hmd();
+        server.require_pairing(true);
+        hmd.accept_only_sealed(true);
+        (server, hmd, HmdSide::new([5; 16], None))
+    }
+
+    #[test]
+    fn an_hmd_that_is_not_paired_gets_nothing() {
+        let (mut server, mut hmd) = server_and_hmd();
+        server.require_pairing(true);
+
+        for step in 0..20 {
+            let now_nanos = step * 100_000_000;
+            hmd.send(&pose_with_head_at_x(1.0), now_nanos).unwrap();
+            server.step(at(now_nanos)).unwrap();
+        }
+
+        assert!(!server.status(at(2_000_000_000)).hmd_connected);
+        assert!(hmd.poll(2_000_000_000).unwrap().is_none());
+        assert!(!hmd.is_connected(2_000_000_000));
+    }
+
+    #[test]
+    fn the_typed_pin_pairs_the_hmd() {
+        let (mut server, mut hmd, mut hmd_side) = strict_server_and_hmd();
+
+        pair(&mut server, &mut hmd, &mut hmd_side);
+
+        assert_eq!(server.pairing_status().paired_hmds, 1);
+        assert!(!server.pairing_status().waiting_for_a_pin);
+        assert!(server.take_paired_hmds_changed());
+        assert!(!server.take_paired_hmds_changed());
+        assert!(server.paired_hmds()[0].key == hmd_side.pair_key().unwrap());
+    }
+
+    #[test]
+    fn a_paired_hmd_sends_poses_and_gets_video_sealed() {
+        let (mut server, mut hmd, mut hmd_side) = strict_server_and_hmd();
+        pair(&mut server, &mut hmd, &mut hmd_side);
+        start_session(&mut server, &mut hmd, &mut hmd_side, 0);
+
+        hmd.send(&pose_with_head_at_x(2.5), 0).unwrap();
+        server.step(at(0)).unwrap();
+        server.step(at(20_000_000)).unwrap();
+
+        assert!(server.pairing_status().sealed);
+        assert_eq!(head_x(&server, at(20_000_000)), Some(2.5));
+        assert!(!frames_received_by(&mut hmd, 20_000_000).is_empty());
+    }
+
+    #[test]
+    fn a_wrong_pin_is_counted_and_does_not_pair() {
+        let (mut server, mut hmd, mut hmd_side) = strict_server_and_hmd();
+        let wrong = match hmd_side.pin_to_show().unwrap().as_text().as_str() {
+            "0000" => Pin::from_text("1111").unwrap(),
+            _ => Pin::from_text("0000").unwrap(),
+        };
+        hmd.send(&hmd_side.step(0).unwrap(), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        server.type_pin(wrong, at(0)).unwrap();
+        let answer = hmd.poll(0).unwrap().unwrap();
+        let result = hmd_side.handle(&answer.message).send.unwrap();
+        hmd.send(&result, 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        assert_eq!(server.pairing_status().wrong_tries, 1);
+        assert_eq!(server.pairing_status().paired_hmds, 0);
+    }
+
+    #[test]
+    fn a_paired_hmd_comes_back_without_a_pin() {
+        let (mut server, mut hmd, mut hmd_side) = strict_server_and_hmd();
+        pair(&mut server, &mut hmd, &mut hmd_side);
+        start_session(&mut server, &mut hmd, &mut hmd_side, 0);
+        let later = 10_000_000_000;
+        server.step(at(later)).unwrap();
+        assert!(!server.pairing_status().sealed);
+
+        let mut hmd_side = HmdSide::new([5; 16], hmd_side.pair_key());
+        hmd.end_session();
+        start_session(&mut server, &mut hmd, &mut hmd_side, later);
+        hmd.send(&pose_with_head_at_x(4.0), later).unwrap();
+        server.step(at(later)).unwrap();
+
+        assert_eq!(head_x(&server, at(later)), Some(4.0));
+        assert!(!server.pairing_status().waiting_for_a_pin);
+    }
+
+    #[test]
+    fn a_forgotten_hmd_has_to_pair_again() {
+        let (mut server, mut hmd, mut hmd_side) = strict_server_and_hmd();
+        pair(&mut server, &mut hmd, &mut hmd_side);
+
+        server.forget_every_hmd();
+        hmd.send(&hmd_side.step(0).unwrap(), 0).unwrap();
+        server.step(at(0)).unwrap();
+        let answer = hmd.poll(0).unwrap().unwrap();
+
+        assert_eq!(server.pairing_status().paired_hmds, 0);
+        assert_eq!(
+            answer.message,
+            Message::SessionAnswer(SessionAnswer::NotPaired)
+        );
+    }
+
+    #[test]
+    fn without_the_rule_an_hmd_that_never_paired_still_connects() {
+        let (mut server, mut hmd) = server_and_hmd();
+
+        hmd.send(&pose_with_head_at_x(1.5), 0).unwrap();
+        server.step(at(0)).unwrap();
+
+        assert_eq!(head_x(&server, at(0)), Some(1.5));
+        assert!(!server.pairing_status().sealed);
+    }
+
+    #[test]
+    fn a_plain_hmd_can_connect_after_a_sealed_one_has_left() {
+        let (mut server, mut hmd) = server_and_hmd();
+        let mut hmd_side = HmdSide::new([5; 16], None);
+        pair(&mut server, &mut hmd, &mut hmd_side);
+        start_session(&mut server, &mut hmd, &mut hmd_side, 0);
+        hmd.end_session();
+        let later = 10_000_000_000;
+
+        server.step(at(later)).unwrap();
+        hmd.send(&pose_with_head_at_x(3.0), later).unwrap();
+        server.step(at(later)).unwrap();
+
+        assert_eq!(head_x(&server, at(later)), Some(3.0));
     }
 }

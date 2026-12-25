@@ -18,6 +18,7 @@ pub fn split_into_packets(
         let header = Header {
             counter,
             message_type: message.message_type(),
+            sealed: message.is_sealed(),
             timestamp_nanos,
             chunk_index,
             total_chunks,

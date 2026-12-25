@@ -24,7 +24,8 @@ flowchart LR
 |---|---|---|
 | `yume-common` | Types that several modules share | none |
 | `yume-protocol` | Turns messages into bytes and back | common |
-| `yume-net` | Sends those bytes over the network | common, protocol |
+| `yume-pairing` | Pairs an HMD with a PC by a PIN, and seals messages | protocol |
+| `yume-net` | Sends those bytes over the network | common, protocol, pairing |
 | `yume-ipc` | Links the runtime inside a game to the server | common |
 | `yume-runtime` | The OpenXR library games load | common, ipc |
 | `yume-compositor` | Merges the game's images into one frame | common |
@@ -37,13 +38,13 @@ Four programs connect the modules:
 |---|---|---|
 | `yume-server` | The PC side, including game sound and the virtual mic | every module except runtime |
 | `yume-app` | The yumeVR window. It runs the server inside itself and shows its status | server, net |
-| `yume-mock` | A pretend HMD for testing | common, protocol, net, video, audio |
-| `yume-quest` | The real HMD app | common, protocol, net |
+| `yume-mock` | A pretend HMD for testing | common, protocol, net, video, audio, pairing |
+| `yume-quest` | The real HMD app | common, protocol, net, pairing |
 
 Folders in the repo:
 
 ```
-shared/    common, protocol, net, video, audio
+shared/    common, protocol, net, video, audio, pairing
 pc/        ipc, runtime, server, compositor, app
 hmd/       quest, mock
 docs/

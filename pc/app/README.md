@@ -12,7 +12,9 @@ yume-app [software]
 - **Ready** shows the headset's name, and the headset and both controllers with their batteries, green
   while they are tracked. Under them is a line about
   video, sound, the mic and running games.
-- The ☰ menu opens the tracker screen and exits. Rows that say "Not built yet" do nothing.
+- **Pair headset** shows when an HMD asks to pair: type the PIN the HMD shows.
+- The ☰ menu opens the tracker screen and exits. "Only paired headsets" switches on and off
+  whether an HMD that never paired may connect, and "Forget paired headsets" removes every key. Rows that say "Not built yet" do nothing.
 - **Pair tracker** only explains that Vive trackers are not supported yet (#36).
 
 The server runs in a second thread (`server_thread.rs`) and hands a `Report` to the window five

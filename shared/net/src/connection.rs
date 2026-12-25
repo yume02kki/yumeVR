@@ -1,5 +1,6 @@
 use crate::{ClockCheck, PacketLink, compare_clocks};
 use std::io;
+use yume_pairing::Session;
 use yume_protocol::{Assembler, Message, PacketError, Pong, Received, split_into_packets};
 
 pub const DEFAULT_UDP_PORT: u16 = 9944;
@@ -20,6 +21,9 @@ pub struct Connection {
     last_heard_nanos: Option<u64>,
     last_ping_nanos: Option<u64>,
     clock_check: Option<ClockCheck>,
+    session: Option<Session>,
+    only_sealed: bool,
+    refused_messages: u64,
 }
 
 impl Connection {
@@ -31,13 +35,41 @@ impl Connection {
             last_heard_nanos: None,
             last_ping_nanos: None,
             clock_check: None,
+            session: None,
+            only_sealed: false,
+            refused_messages: 0,
         }
+    }
+
+    pub fn accept_only_sealed(&mut self, only_sealed: bool) {
+        self.only_sealed = only_sealed;
+    }
+
+    pub fn start_session(&mut self, session: Session) {
+        self.session = Some(session);
+        self.assembler.forget_unfinished();
+    }
+
+    pub fn end_session(&mut self) {
+        self.session = None;
+        self.assembler.forget_unfinished();
+    }
+
+    pub fn is_sealed(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn refused_messages(&self) -> u64 {
+        self.refused_messages
     }
 
     pub fn send(&mut self, message: &Message, now_nanos: u64) -> Result<(), NetError> {
         let counter = self.next_counter;
         self.next_counter = self.next_counter.wrapping_add(1);
-        let Ok(packets) = split_into_packets(message, counter, now_nanos) else {
+        let Some(message) = self.sealed_if_needed(message, counter, now_nanos) else {
+            return Ok(());
+        };
+        let Ok(packets) = split_into_packets(&message, counter, now_nanos) else {
             return Err(NetError::MessageTooLong);
         };
         for packet in &packets {
@@ -58,9 +90,18 @@ impl Connection {
             }
             let added = self.assembler.add_packet(&packet);
             let Some(received) = added.map_err(NetError::BadPacket)? else {
-                self.last_heard_nanos = Some(now_nanos);
+                if self.takes_plain_messages() {
+                    self.last_heard_nanos = Some(now_nanos);
+                }
                 continue;
             };
+            let Some(received) = self.opened(received) else {
+                self.refused_messages += 1;
+                continue;
+            };
+            if received.message.message_type().is_sent_before_a_session() {
+                return Ok(Some(received));
+            }
             self.last_heard_nanos = Some(now_nanos);
             match received.message {
                 Message::Ping => self.answer_ping(received.timestamp_nanos, now_nanos)?,
@@ -77,6 +118,55 @@ impl Connection {
             }
             None => false,
         }
+    }
+
+    fn takes_plain_messages(&self) -> bool {
+        self.session.is_none() && !self.only_sealed
+    }
+
+    fn sealed_if_needed(&self, message: &Message, counter: u32, now_nanos: u64) -> Option<Message> {
+        let message_type = message.message_type();
+        if message_type.is_sent_before_a_session() {
+            return Some(message.clone());
+        }
+        let Some(session) = &self.session else {
+            return match self.only_sealed {
+                true => None,
+                false => Some(message.clone()),
+            };
+        };
+        let body = message.body_to_bytes();
+        Some(Message::Sealed {
+            message_type,
+            sealed_body: session.seal(message_type, counter, now_nanos, &body),
+        })
+    }
+
+    fn opened(&mut self, received: Received) -> Option<Received> {
+        let Message::Sealed {
+            message_type,
+            sealed_body,
+        } = &received.message
+        else {
+            let before_a_session = received.message.message_type().is_sent_before_a_session();
+            return match before_a_session || self.takes_plain_messages() {
+                true => Some(received),
+                false => None,
+            };
+        };
+        let session = self.session.as_mut()?;
+        let body = session.open(
+            *message_type,
+            received.counter,
+            received.timestamp_nanos,
+            sealed_body,
+        )?;
+        let message = Message::from_body(*message_type, &body).ok()?;
+        Some(Received {
+            counter: received.counter,
+            timestamp_nanos: received.timestamp_nanos,
+            message,
+        })
     }
 
     fn has_gone_silent(&self, now_nanos: u64) -> bool {
@@ -127,7 +217,10 @@ mod tests {
     use super::*;
     use crate::{FakeLink, FakeNetwork};
     use yume_common::Pose;
-    use yume_protocol::{Controller, Header, MessageType, Vibration, VideoFrame};
+    use yume_pairing::{PairKey, Side};
+    use yume_protocol::{
+        Controller, HEADER_SIZE, Header, MessageType, PairStart, Vibration, VideoFrame,
+    };
 
     const SECOND: u64 = 1_000_000_000;
 
@@ -344,5 +437,141 @@ mod tests {
         let good_packet = split_into_packets(&vibration(), 1, 0).unwrap().remove(0);
         raw.send(&good_packet).unwrap();
         assert_eq!(connection.poll(2).unwrap().unwrap().message, vibration());
+    }
+
+    const PAIR_KEY: PairKey = PairKey([3; 32]);
+
+    fn session(side: Side) -> Session {
+        Session::new(&PAIR_KEY, &[1; 16], &[2; 16], side)
+    }
+
+    fn pair_start() -> Message {
+        Message::PairStart(PairStart {
+            hmd_id: [1; 16],
+            spake: [2; 33],
+        })
+    }
+
+    #[test]
+    fn two_sides_in_a_session_talk_as_before() {
+        let (mut pc, mut hmd) = connected_pair(&FakeNetwork::new());
+        pc.start_session(session(Side::Pc));
+        hmd.start_session(session(Side::Hmd));
+
+        pc.send(&video_frame(7), SECOND).unwrap();
+        let received = hmd.poll(SECOND).unwrap().unwrap();
+
+        assert_eq!(received.message, video_frame(7));
+        assert!(hmd.is_connected(SECOND));
+        assert!(hmd.is_sealed());
+    }
+
+    #[test]
+    fn the_clocks_are_still_compared_in_a_session() {
+        let (first, second) = FakeNetwork::new().links();
+        let mut pc = Connection::new(Box::new(first));
+        let mut hmd = Connection::new(Box::new(second));
+        pc.start_session(session(Side::Pc));
+        hmd.start_session(session(Side::Hmd));
+
+        hmd.poll(0).unwrap();
+        pc.poll(0).unwrap();
+        hmd.poll(0).unwrap();
+
+        assert!(hmd.clock_check().is_some());
+    }
+
+    #[test]
+    fn a_message_in_a_session_is_sealed_on_the_wire() {
+        let (mut connection, mut raw) = connection_and_raw_link();
+        connection.start_session(session(Side::Pc));
+
+        connection.send(&vibration(), 0).unwrap();
+        let packet = raw.receive().unwrap().unwrap();
+
+        let header = Header::from_bytes(&packet).unwrap();
+        assert!(header.sealed);
+        assert_eq!(header.message_type, MessageType::Vibration);
+        assert_eq!(usize::from(header.payload_length), 7 + 16);
+        assert_ne!(
+            packet[HEADER_SIZE..HEADER_SIZE + 7],
+            vibration().body_to_bytes()
+        );
+    }
+
+    #[test]
+    fn a_plain_message_is_refused_once_a_session_has_started() {
+        let (mut pc, mut hmd) = connected_pair(&FakeNetwork::new());
+        pc.start_session(session(Side::Pc));
+
+        hmd.send(&vibration(), 0).unwrap();
+
+        assert!(pc.poll(0).unwrap().is_none());
+        assert_eq!(pc.refused_messages(), 1);
+    }
+
+    #[test]
+    fn a_sealed_message_from_another_session_is_refused() {
+        let (mut pc, mut hmd) = connected_pair(&FakeNetwork::new());
+        pc.start_session(session(Side::Pc));
+        hmd.start_session(Session::new(&PAIR_KEY, &[9; 16], &[2; 16], Side::Hmd));
+
+        hmd.send(&vibration(), 0).unwrap();
+
+        assert!(pc.poll(0).unwrap().is_none());
+        assert_eq!(pc.refused_messages(), 1);
+    }
+
+    #[test]
+    fn a_side_that_takes_only_sealed_messages_ignores_plain_ones() {
+        let (first, second) = FakeNetwork::new().links();
+        let mut pc = Connection::new(Box::new(first));
+        let mut hmd = Connection::new(Box::new(second));
+        pc.accept_only_sealed(true);
+
+        hmd.send(&vibration(), 0).unwrap();
+
+        assert!(pc.poll(0).unwrap().is_none());
+        assert!(!pc.is_connected(0));
+    }
+
+    #[test]
+    fn a_side_that_takes_only_sealed_messages_sends_nothing_without_a_session() {
+        let (mut connection, mut raw) = connection_and_raw_link();
+        connection.accept_only_sealed(true);
+
+        connection.poll(0).unwrap();
+        connection.send(&video_frame(1), 0).unwrap();
+
+        assert!(raw.receive().unwrap().is_none());
+    }
+
+    #[test]
+    fn pairing_messages_pass_without_a_session_and_do_not_count_as_connected() {
+        let (first, second) = FakeNetwork::new().links();
+        let mut pc = Connection::new(Box::new(first));
+        let mut hmd = Connection::new(Box::new(second));
+        pc.accept_only_sealed(true);
+        hmd.accept_only_sealed(true);
+
+        hmd.send(&pair_start(), 0).unwrap();
+        let received = pc.poll(0).unwrap().unwrap();
+
+        assert_eq!(received.message, pair_start());
+        assert!(!pc.is_connected(0));
+    }
+
+    #[test]
+    fn ending_the_session_goes_back_to_plain_messages() {
+        let (mut pc, mut hmd) = connected_pair(&FakeNetwork::new());
+        pc.start_session(session(Side::Pc));
+        hmd.start_session(session(Side::Hmd));
+        pc.end_session();
+        hmd.end_session();
+
+        hmd.send(&vibration(), 0).unwrap();
+
+        assert_eq!(pc.poll(0).unwrap().unwrap().message, vibration());
+        assert!(!pc.is_sealed());
     }
 }

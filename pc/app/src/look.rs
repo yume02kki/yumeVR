@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 pub const WIDTH: f32 = 480.0;
 pub const STATUS_HEIGHT: f32 = 270.0;
-pub const TALL_HEIGHT: f32 = 400.0;
+pub const TALL_HEIGHT: f32 = 440.0;
 pub const SIDE: f32 = 20.0;
 
 pub const PAGE: Color32 = Color32::from_rgb(0x09, 0x09, 0x0b);

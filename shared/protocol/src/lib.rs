@@ -13,6 +13,7 @@ mod header;
 mod hello;
 mod message;
 mod message_type;
+mod pairing_messages;
 mod pong;
 mod pose_bytes;
 mod pose_message;
@@ -33,6 +34,10 @@ pub use header::{HEADER_SIZE, Header, HeaderError, MAX_PAYLOAD_SIZE, PROTOCOL_VE
 pub use hello::{Fov, Hello};
 pub use message::Message;
 pub use message_type::MessageType;
+pub use pairing_messages::{
+    HMD_ID_SIZE, PROOF_SIZE, PairAnswer, PairResult, PairStart, RANDOM_SIZE, SPAKE_SIZE,
+    SessionAnswer, SessionStart,
+};
 pub use pong::{PONG_SIZE, Pong};
 pub use pose_bytes::POSE_SIZE;
 pub use pose_message::PoseMessage;

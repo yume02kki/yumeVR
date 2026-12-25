@@ -12,9 +12,25 @@ pub enum MessageType {
     GameSound = 10,
     MicSound = 11,
     DeviceStatus = 12,
+    PairStart = 13,
+    PairAnswer = 14,
+    PairResult = 15,
+    SessionStart = 16,
+    SessionAnswer = 17,
 }
 
 impl MessageType {
+    pub fn is_sent_before_a_session(self) -> bool {
+        matches!(
+            self,
+            MessageType::PairStart
+                | MessageType::PairAnswer
+                | MessageType::PairResult
+                | MessageType::SessionStart
+                | MessageType::SessionAnswer
+        )
+    }
+
     pub fn to_byte(self) -> u8 {
         self as u8
     }
@@ -33,6 +49,11 @@ impl MessageType {
             10 => Some(MessageType::GameSound),
             11 => Some(MessageType::MicSound),
             12 => Some(MessageType::DeviceStatus),
+            13 => Some(MessageType::PairStart),
+            14 => Some(MessageType::PairAnswer),
+            15 => Some(MessageType::PairResult),
+            16 => Some(MessageType::SessionStart),
+            17 => Some(MessageType::SessionAnswer),
             _ => None,
         }
     }
@@ -44,7 +65,7 @@ mod tests {
 
     #[test]
     fn every_number_from_the_protocol_table_round_trips() {
-        for byte in 1..=12 {
+        for byte in 1..=17 {
             let message_type = MessageType::from_byte(byte).unwrap();
 
             assert_eq!(message_type.to_byte(), byte);
@@ -54,7 +75,7 @@ mod tests {
     #[test]
     fn numbers_outside_the_table_are_refused() {
         assert_eq!(MessageType::from_byte(0), None);
-        assert_eq!(MessageType::from_byte(13), None);
+        assert_eq!(MessageType::from_byte(18), None);
         assert_eq!(MessageType::from_byte(255), None);
     }
 

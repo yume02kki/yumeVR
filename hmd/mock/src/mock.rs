@@ -4,7 +4,8 @@ use crate::movement::{
 use crate::sound::MockSound;
 use yume_audio::{AudioError, Sound};
 use yume_common::{ControllerState, HmdTime};
-use yume_net::{Connection, NetError};
+use yume_net::{Connection, NetError, SILENCE_LIMIT_NANOS};
+use yume_pairing::{HmdSide, Pin, StoredKey};
 use yume_protocol::{DeviceStatus, Message, PoseMessage, Received};
 use yume_video::{Decoder, Picture, VideoError};
 
@@ -18,6 +19,9 @@ pub enum MockError {
 
 pub struct Mock {
     connection: Connection,
+    pairing: Option<HmdSide>,
+    session_started: Option<HmdTime>,
+    newly_paired: bool,
     sound: MockSound,
     mic_pieces_sent: u64,
     decoder: Decoder,
@@ -34,6 +38,9 @@ impl Mock {
     pub fn new(connection: Connection) -> Result<Mock, MockError> {
         Ok(Mock {
             connection,
+            pairing: None,
+            session_started: None,
+            newly_paired: false,
             sound: MockSound::new().map_err(MockError::Audio)?,
             mic_pieces_sent: 0,
             decoder: Decoder::new().map_err(MockError::Video)?,
@@ -52,6 +59,10 @@ impl Mock {
             self.newest_frame_counter = None;
         }
         self.receive_everything(now)?;
+        self.keep_pairing_going(now)?;
+        if self.waits_for_a_session() {
+            return Ok(());
+        }
         if self.is_time_for_a_pose(now) {
             self.send_next_pose(now)?;
         }
@@ -60,6 +71,79 @@ impl Mock {
             self.send_mic_piece(now)?;
         }
         Ok(())
+    }
+
+    pub fn talk_only_sealed(&mut self, hmd_side: HmdSide) {
+        self.pairing = Some(hmd_side);
+        self.connection.accept_only_sealed(true);
+    }
+
+    pub fn pin_to_show(&self) -> Option<Pin> {
+        self.pairing.as_ref()?.pin_to_show()
+    }
+
+    pub fn is_sealed(&self) -> bool {
+        self.connection.is_sealed()
+    }
+
+    pub fn take_new_pairing(&mut self) -> Option<StoredKey> {
+        if !std::mem::take(&mut self.newly_paired) {
+            return None;
+        }
+        let hmd_side = self.pairing.as_ref()?;
+        Some(StoredKey {
+            hmd_id: hmd_side.id(),
+            key: hmd_side.pair_key()?,
+        })
+    }
+
+    fn waits_for_a_session(&self) -> bool {
+        match &self.pairing {
+            Some(hmd_side) => !hmd_side.is_in_session(),
+            None => false,
+        }
+    }
+
+    fn keep_pairing_going(&mut self, now: HmdTime) -> Result<(), NetError> {
+        let session_is_lost = self.session_is_lost(now);
+        let Some(hmd_side) = &mut self.pairing else {
+            return Ok(());
+        };
+        if session_is_lost {
+            hmd_side.the_session_was_lost();
+            self.connection.end_session();
+            self.session_started = None;
+        }
+        match hmd_side.step(now.as_nanos()) {
+            Some(message) => self.connection.send(&message, now.as_nanos()),
+            None => Ok(()),
+        }
+    }
+
+    fn session_is_lost(&self, now: HmdTime) -> bool {
+        let Some(session_started) = self.session_started else {
+            return false;
+        };
+        let session_age = now.nanos_since(session_started);
+        session_age > SILENCE_LIMIT_NANOS && !self.is_connected(now)
+    }
+
+    fn handle_pairing(&mut self, message: &Message, now: HmdTime) -> Result<(), NetError> {
+        let Some(hmd_side) = &mut self.pairing else {
+            return Ok(());
+        };
+        let answer = hmd_side.handle(message);
+        if answer.newly_paired {
+            self.newly_paired = true;
+        }
+        if let Some(session) = answer.session {
+            self.connection.start_session(session);
+            self.session_started = Some(now);
+        }
+        match answer.send {
+            Some(message) => self.connection.send(&message, now.as_nanos()),
+            None => Ok(()),
+        }
     }
 
     pub fn speak(&mut self, sound: &Sound) {
@@ -119,7 +203,13 @@ impl Mock {
     fn receive_everything(&mut self, now: HmdTime) -> Result<(), NetError> {
         loop {
             match self.connection.poll(now.as_nanos()) {
-                Ok(Some(received)) => self.handle(received),
+                Ok(Some(received)) => {
+                    if received.message.message_type().is_sent_before_a_session() {
+                        self.handle_pairing(&received.message, now)?;
+                    } else {
+                        self.handle(received);
+                    }
+                }
                 Ok(None) => return Ok(()),
                 Err(NetError::BadPacket(_)) => {}
                 Err(error) => return Err(error),
@@ -203,6 +293,7 @@ mod tests {
     use super::*;
     use yume_common::Pose;
     use yume_net::FakeNetwork;
+    use yume_pairing::PcSide;
     use yume_protocol::{VideoFrame, split_into_packets};
     use yume_video::{Encoder, EncoderSettings};
 
@@ -520,5 +611,89 @@ mod tests {
 
         assert!(mock.sound().loudness_heard() > 3_000.0);
         assert!((mock.sound().pitch_heard() - 440.0).abs() < 20.0);
+    }
+
+    fn pc_side_answers(
+        pc: &mut Connection,
+        pc_side: &mut PcSide,
+        pin: Option<Pin>,
+        now_nanos: u64,
+    ) {
+        while let Some(received) = pc.poll(now_nanos).unwrap() {
+            let answer = pc_side.handle(&received.message, false);
+            if let Some(session) = answer.session {
+                pc.start_session(session);
+            }
+            if let Some(message) = answer.send {
+                pc.send(&message, now_nanos).unwrap();
+            }
+        }
+        if let Some(pin) = pin
+            && let Some(message) = pc_side.type_pin(pin, now_nanos)
+        {
+            pc.send(&message, now_nanos).unwrap();
+        }
+    }
+
+    fn sealed_mock_and_pc() -> (Mock, Connection, PcSide) {
+        let (mut mock, mut pc) = mock_and_pc();
+        mock.talk_only_sealed(HmdSide::new([8; 16], None));
+        pc.accept_only_sealed(true);
+        (mock, pc, PcSide::new(Vec::new()))
+    }
+
+    fn pair_and_start(mock: &mut Mock, pc: &mut Connection, pc_side: &mut PcSide) {
+        let pin = mock.pin_to_show();
+        for step in 0..6 {
+            mock.step(at(step)).unwrap();
+            pc_side_answers(pc, pc_side, pin, step);
+        }
+    }
+
+    #[test]
+    fn a_mock_that_talks_only_sealed_sends_no_poses_before_it_is_paired() {
+        let (mut mock, mut pc, _pc_side) = sealed_mock_and_pc();
+
+        for step in 0..10 {
+            mock.step(at(step * 100_000_000)).unwrap();
+        }
+
+        assert_eq!(mock.poses_sent(), 0);
+        assert!(mock.pin_to_show().is_some());
+        while let Some(received) = pc.poll(0).unwrap() {
+            assert!(received.message.message_type().is_sent_before_a_session());
+        }
+    }
+
+    #[test]
+    fn the_mock_pairs_starts_a_session_and_sends_sealed_poses() {
+        let (mut mock, mut pc, mut pc_side) = sealed_mock_and_pc();
+
+        pair_and_start(&mut mock, &mut pc, &mut pc_side);
+        mock.step(at(50_000_000)).unwrap();
+
+        assert!(mock.is_sealed());
+        assert!(mock.pin_to_show().is_none());
+        assert!(mock.take_new_pairing().is_some());
+        assert!(mock.take_new_pairing().is_none());
+        assert!(!heads_received_by(&mut pc).is_empty());
+        assert!(mock.poses_sent() > 0);
+    }
+
+    #[test]
+    fn the_mock_starts_a_new_session_when_the_pc_goes_silent() {
+        let (mut mock, mut pc, mut pc_side) = sealed_mock_and_pc();
+        pair_and_start(&mut mock, &mut pc, &mut pc_side);
+        let much_later = 10_000_000_000;
+
+        mock.step(at(much_later)).unwrap();
+
+        assert!(!mock.is_sealed());
+        let mut asked_for_a_session = false;
+        pc.end_session();
+        while let Some(received) = pc.poll(much_later).unwrap() {
+            asked_for_a_session |= matches!(received.message, Message::SessionStart(_));
+        }
+        assert!(asked_for_a_session);
     }
 }

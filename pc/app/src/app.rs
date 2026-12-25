@@ -1,6 +1,6 @@
 use crate::look;
 use crate::screens;
-use crate::server_thread::{SharedWithWindow, locked};
+use crate::server_thread::{Command, SharedWithWindow, locked};
 use eframe::egui::{self, Ui, ViewportCommand, vec2};
 use std::time::{Duration, Instant};
 use yume_server::Report;
@@ -19,7 +19,10 @@ pub struct Shown {
     pub problem: Option<String>,
     pub mic_is_heard: bool,
     pub pc_address: String,
+    pub pin_typed: String,
 }
+
+const PIN_LENGTH: usize = 4;
 
 pub enum Wish {
     Nothing,
@@ -29,6 +32,7 @@ pub enum Wish {
     Minimise,
     Exit,
     DragWindow,
+    Tell(Command),
 }
 
 pub struct App {
@@ -40,6 +44,7 @@ pub struct App {
     last_mic_check: Instant,
     mic_is_heard: bool,
     pc_address: String,
+    pin_typed: String,
 }
 
 impl App {
@@ -53,6 +58,7 @@ impl App {
             last_mic_check: Instant::now(),
             mic_is_heard: false,
             pc_address: screens::pc_address(),
+            pin_typed: String::new(),
         }
     }
 
@@ -74,6 +80,43 @@ impl App {
             problem,
             mic_is_heard: self.mic_is_heard,
             pc_address: self.pc_address.clone(),
+            pin_typed: self.pin_typed.clone(),
+        }
+    }
+
+    fn read_the_pin(&mut self, ui: &Ui, shown: &Shown) {
+        let waiting_for_a_pin = match &shown.report {
+            Some(report) => report.pairing.waiting_for_a_pin,
+            None => false,
+        };
+        if !waiting_for_a_pin {
+            self.pin_typed.clear();
+            return;
+        }
+        for event in ui.input(|input| input.events.clone()) {
+            match event {
+                egui::Event::Text(typed) => self.add_digits(&typed),
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    pressed: true,
+                    ..
+                } => {
+                    self.pin_typed.pop();
+                }
+                _ => {}
+            }
+        }
+        if self.pin_typed.len() == PIN_LENGTH {
+            let pin = std::mem::take(&mut self.pin_typed);
+            locked(&self.shared).commands.push(Command::TypePin(pin));
+        }
+    }
+
+    fn add_digits(&mut self, typed: &str) {
+        for letter in typed.chars() {
+            if letter.is_ascii_digit() && self.pin_typed.len() < PIN_LENGTH {
+                self.pin_typed.push(letter);
+            }
         }
     }
 
@@ -89,6 +132,7 @@ impl App {
             Wish::Minimise => ui.send_viewport_cmd(ViewportCommand::Minimized(true)),
             Wish::Exit => ui.send_viewport_cmd(ViewportCommand::Close),
             Wish::DragWindow => ui.send_viewport_cmd(ViewportCommand::StartDrag),
+            Wish::Tell(command) => locked(&self.shared).commands.push(command),
         }
     }
 
@@ -108,6 +152,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let shown = self.what_to_show();
+        self.read_the_pin(ui, &shown);
         screens::background(ui);
         let mut wish = screens::title_bar(ui, self.menu_is_open);
         let from_the_screen = match self.screen {

@@ -1,6 +1,6 @@
 use crate::{
-    BodyError, Bye, Config, DeviceStatus, Hello, MessageType, Pong, PoseMessage, Ready, Vibration,
-    VideoFrame,
+    BodyError, Bye, Config, DeviceStatus, Hello, MessageType, PairAnswer, PairResult, PairStart,
+    Pong, PoseMessage, Ready, SessionAnswer, SessionStart, Vibration, VideoFrame,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,9 +14,22 @@ pub enum Message {
     Pose(PoseMessage),
     VideoFrame(VideoFrame),
     Vibration(Vibration),
-    GameSound { opus: Vec<u8> },
-    MicSound { opus: Vec<u8> },
+    GameSound {
+        opus: Vec<u8>,
+    },
+    MicSound {
+        opus: Vec<u8>,
+    },
     DeviceStatus(DeviceStatus),
+    PairStart(PairStart),
+    PairAnswer(PairAnswer),
+    PairResult(PairResult),
+    SessionStart(SessionStart),
+    SessionAnswer(SessionAnswer),
+    Sealed {
+        message_type: MessageType,
+        sealed_body: Vec<u8>,
+    },
 }
 
 impl Message {
@@ -34,7 +47,17 @@ impl Message {
             Message::GameSound { .. } => MessageType::GameSound,
             Message::MicSound { .. } => MessageType::MicSound,
             Message::DeviceStatus(_) => MessageType::DeviceStatus,
+            Message::PairStart(_) => MessageType::PairStart,
+            Message::PairAnswer(_) => MessageType::PairAnswer,
+            Message::PairResult(_) => MessageType::PairResult,
+            Message::SessionStart(_) => MessageType::SessionStart,
+            Message::SessionAnswer(_) => MessageType::SessionAnswer,
+            Message::Sealed { message_type, .. } => *message_type,
         }
+    }
+
+    pub fn is_sealed(&self) -> bool {
+        matches!(self, Message::Sealed { .. })
     }
 
     pub fn body_to_bytes(&self) -> Vec<u8> {
@@ -51,6 +74,12 @@ impl Message {
             Message::GameSound { opus } => opus.clone(),
             Message::MicSound { opus } => opus.clone(),
             Message::DeviceStatus(status) => status.to_bytes(),
+            Message::PairStart(start) => start.to_bytes(),
+            Message::PairAnswer(answer) => answer.to_bytes(),
+            Message::PairResult(result) => result.to_bytes(),
+            Message::SessionStart(start) => start.to_bytes(),
+            Message::SessionAnswer(answer) => answer.to_bytes(),
+            Message::Sealed { sealed_body, .. } => sealed_body.clone(),
         }
     }
 
@@ -72,6 +101,11 @@ impl Message {
                 opus: body.to_vec(),
             },
             MessageType::DeviceStatus => Message::DeviceStatus(DeviceStatus::from_bytes(body)?),
+            MessageType::PairStart => Message::PairStart(PairStart::from_bytes(body)?),
+            MessageType::PairAnswer => Message::PairAnswer(PairAnswer::from_bytes(body)?),
+            MessageType::PairResult => Message::PairResult(PairResult::from_bytes(body)?),
+            MessageType::SessionStart => Message::SessionStart(SessionStart::from_bytes(body)?),
+            MessageType::SessionAnswer => Message::SessionAnswer(SessionAnswer::from_bytes(body)?),
         };
         Ok(message)
     }

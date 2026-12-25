@@ -1,0 +1,12 @@
+[package]
+name = "yume-pairing"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+yume-protocol = { path = "../protocol" }
+spake2 = "0.4"
+chacha20poly1305 = "0.10"
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.3"

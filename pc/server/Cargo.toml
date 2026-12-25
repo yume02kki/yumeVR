@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 yume-common = { path = "../../shared/common" }
 yume-protocol = { path = "../../shared/protocol" }
+yume-pairing = { path = "../../shared/pairing" }
 yume-net = { path = "../../shared/net" }
 yume-ipc = { path = "../ipc" }
 yume-compositor = { path = "../compositor" }

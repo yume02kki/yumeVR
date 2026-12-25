@@ -3,7 +3,7 @@
 How the PC and the HMD talk. This is the full protocol. The MVP builds only part of it.
 
 **In the MVP:** the header, chunks, poses with buttons, video, vibration and clock checks.
-**After the MVP:** the handshake, sound, mic and PIN pairing. They're designed here so that nothing has to change when we add them.
+**After the MVP:** the handshake, sound, mic and PIN pairing. They're designed here so that nothing has to change when we add them. Sound, mic, device status and PIN pairing (section 10) are built.
 
 ## 1. The header
 
@@ -22,6 +22,7 @@ Every message starts with the same 20 bytes, in both directions, followed by the
 - Version always comes first. If the versions differ, refuse and show "please update".
 - The counter counts messages, not packets. All chunks of one message carry the same counter. Each side keeps its own.
 - Numbers are little-endian. Timestamps come from a clock that never jumps.
+- The top bit of the message type byte (128) says the body is sealed. The other seven bits are the type. Section 10 says how sealing works.
 
 ## 2. Chunks
 
@@ -54,7 +55,7 @@ HMD                                    PC
 - After 3 seconds without packets, reconnect with the whole handshake.
 - Either side sends Bye to leave cleanly.
 
-**PIN pairing** comes before Hello, the first time only, and also sets up encryption. Use an existing scheme made for short codes (a PAKE, such as SPAKE2 or CPace). Until it exists, use yumeVR only on a trusted home network.
+**PIN pairing** comes before Hello, the first time only, and also sets up encryption. It uses SPAKE2, an existing scheme made for short codes. Section 10 has the steps. A PC that does not ask for pairing should only be used on a trusted home network.
 
 ## 4. Messages
 
@@ -72,6 +73,11 @@ HMD                                    PC
 | 10 | Game sound | PC to HMD | UDP | no |
 | 11 | Mic sound | HMD to PC | UDP | no |
 | 12 | Device status | HMD to PC | UDP | no |
+| 13 | Pair start | HMD to PC | UDP | no |
+| 14 | Pair answer | PC to HMD | UDP | no |
+| 15 | Pair result | HMD to PC | UDP | no |
+| 16 | Session start | HMD to PC | UDP | no |
+| 17 | Session answer | PC to HMD | UDP | no |
 
 A **pose** is seven 4-byte decimals, 28 bytes in all: position x, y, z in metres, then rotation x, y, z, w. Directions match OpenXR: x is right, y is up and -z is forward.
 
@@ -182,3 +188,98 @@ The two clocks don't match, and they drift. Each side sends a Ping about once a 
 ## 9. Not in this version
 
 HEVC, AV1, USB and Vive trackers.
+
+## 10. PIN pairing and sealing
+
+Pairing gives the HMD and the PC one shared secret, the **pair key**. Every time they connect they make fresh keys from it, a **session**, and seal every message with them. Sealed means encrypted, and refused if anyone changed it.
+
+**Pairing, the first time only:**
+
+```
+HMD                                        PC
+   shows a 4-digit PIN
+   | -- Pair start --------------------> |
+   |                                     |  you type the PIN
+   | <------------------- Pair answer -- |
+   | -- Pair result -------------------> |
+   both now hold the pair key
+```
+
+**A session, every time they connect:**
+
+```
+HMD                                        PC
+   | -- Session start -----------------> |
+   | <---------------- Session answer -- |
+   | <====== sealed messages ==========> |
+```
+
+These five messages are never sealed. Everything else is sealed once a session has started.
+
+**Pair start**, 49 bytes
+
+| Field | Size |
+|---|---|
+| The HMD's id, random, made once and kept | 16 bytes |
+| The HMD's SPAKE2 message | 33 bytes |
+
+**Pair answer**, 65 bytes
+
+| Field | Size |
+|---|---|
+| The PC's SPAKE2 message | 33 bytes |
+| The PC's proof | 32 bytes |
+
+**Pair result**, 33 bytes
+
+| Field | Size |
+|---|---|
+| 1 for paired, 0 for a wrong PIN | 1 byte |
+| The HMD's proof, or zeros after a wrong PIN | 32 bytes |
+
+**Session start**, 32 bytes
+
+| Field | Size |
+|---|---|
+| The HMD's id | 16 bytes |
+| 16 new random bytes from the HMD | 16 bytes |
+
+**Session answer**, 49 bytes
+
+| Field | Size |
+|---|---|
+| 1 for started, 0 when the PC doesn't know this HMD | 1 byte |
+| 16 new random bytes from the PC, or zeros | 16 bytes |
+| The PC's proof, or zeros | 32 bytes |
+
+**SPAKE2** is used the way the Rust crate `spake2` 0.4 does it, with its `Ed25519Group`. The HMD is side A and the PC is side B. The password is the PIN as 4 ASCII digits. Side A's name is `yumevr hmd` and side B's is `yumevr pc`. What comes out is the 32-byte pair key.
+
+**Proofs and keys** are all HMAC-SHA256 with the pair key as the key, over a label followed by some bytes:
+
+| What | Label | Then |
+|---|---|---|
+| The PC's proof in Pair answer | `yumevr pair pc` | HMD id, HMD's SPAKE2 message, PC's SPAKE2 message |
+| The HMD's proof in Pair result | `yumevr pair hmd` | the same three |
+| The PC's proof in Session answer | `yumevr session pc` | HMD's random bytes, PC's random bytes |
+| Key for messages to the PC | `yumevr key to pc` | HMD's random bytes, PC's random bytes |
+| Key for messages to the HMD | `yumevr key to hmd` | HMD's random bytes, PC's random bytes |
+
+**Sealing** uses ChaCha20-Poly1305. The whole body is sealed before it is cut into chunks, and comes out 16 bytes longer.
+
+- The nonce is the message counter as 4 bytes, then 8 zero bytes.
+- The type byte without the sealed bit, the counter and the timestamp are signed along with the body, 13 bytes in that order. Changing any of them makes the message fail.
+- A sealed message is refused when its counter isn't higher than the last accepted one of the same type. That stops a recorded message from being played again.
+- A counter must never be used twice in one session. Start a new session long before 4 billion messages. At 300 messages a second that is over 100 days.
+
+**Rules**
+
+- The HMD sends Pair start, or Session start once it is paired, every half second until it is answered.
+- The PC sends Pair answer every half second until Pair result arrives, at most 20 times.
+- Getting the same Pair answer or Session start twice gets the same reply, and is not a second try.
+- A proof that doesn't match is ignored. A wrong proof in Pair answer counts as a wrong PIN.
+- After every wrong PIN the HMD starts SPAKE2 again. After 3 wrong PINs it also makes a new PIN.
+- The PC keeps its session while sealed messages arrive. It accepts a new Session start only after 3 seconds of silence.
+- An HMD that gets "not paired" in Session answer forgets its pair key and shows a PIN again.
+- A PC set to "only paired headsets" sends nothing but these five messages to an HMD without a session, and ignores every plain message from it. Otherwise it also talks to HMDs that never paired, unsealed.
+
+**What this does not stop:** someone on the same network can send a false "wrong PIN" or "not paired", which only makes you pair again, or send packets that make the PC answer the wrong address for a moment. They can't read or change sealed messages.

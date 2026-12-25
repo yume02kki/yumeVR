@@ -1,13 +1,15 @@
-use crate::server::{Server, ServerError};
+use crate::server::{PairingStatus, Server, ServerError};
 use crate::sound_devices::SoundDevices;
 use crate::status::Status;
 use crate::test_picture::{PICTURE_HEIGHT, PICTURE_WIDTH};
 use crate::video_stream::{CARD_SETTINGS, HMD_PICTURE_HEIGHT, HMD_PICTURE_WIDTH};
+use std::fs;
 use std::time::Instant;
 use yume_common::PcTime;
 use yume_compositor::Compositor;
 use yume_ipc::{IpcServer, default_socket_path};
 use yume_net::{Connection, UdpLink};
+use yume_pairing::{Pin, config_file, read_keys, write_keys};
 use yume_protocol::DeviceStatus;
 use yume_video::{CardEncoder, CardPicture, VideoError};
 
@@ -15,12 +17,17 @@ use yume_video::{CardEncoder, CardPicture, VideoError};
 pub struct Setup {
     pub port: u16,
     pub software: bool,
+    pub only_paired_hmds: bool,
 }
+
+const PAIRED_HMDS_FILE: &str = "paired_hmds";
+const ONLY_PAIRED_HMDS_FILE: &str = "only_paired_hmds";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub status: Status,
     pub devices: Option<DeviceStatus>,
+    pub pairing: PairingStatus,
     pub left_hand_tracked: bool,
     pub right_hand_tracked: bool,
     pub games: usize,
@@ -44,6 +51,10 @@ impl RunningServer {
             .map_err(|error| format!("could not listen on port {port}: {error}"))?;
         let mut server = Server::new(Connection::new(Box::new(link)))
             .map_err(|error| format!("could not start the encoders: {error:?}"))?;
+        server.use_paired_hmds(read_keys(&config_file(PAIRED_HMDS_FILE)));
+        let only_paired_hmds =
+            setup.only_paired_hmds || config_file(ONLY_PAIRED_HMDS_FILE).exists();
+        server.require_pairing(only_paired_hmds);
         let encodes_on_the_card = show_games(&mut server, setup.software);
         let sound_works = use_sound_devices(&mut server);
         let socket_path = default_socket_path();
@@ -76,6 +87,46 @@ impl RunningServer {
         if let Err(error) = self.server.handle_game_events(game_events, now) {
             println!("could not pass a game's vibration on: {error:?}");
         }
+        if self.server.take_paired_hmds_changed() {
+            self.save_paired_hmds();
+        }
+    }
+
+    pub fn type_pin(&mut self, text: &str) -> bool {
+        let Some(pin) = Pin::from_text(text) else {
+            return false;
+        };
+        let now = self.now();
+        if let Err(error) = self.server.type_pin(pin, now) {
+            println!("could not answer the HMD that asked to pair: {error:?}");
+        }
+        true
+    }
+
+    pub fn allow_only_paired_hmds(&mut self, only_paired: bool) {
+        self.server.require_pairing(only_paired);
+        let marker = config_file(ONLY_PAIRED_HMDS_FILE);
+        let saved = match only_paired {
+            true => write_keys(&marker, &[]),
+            false => fs::remove_file(&marker).or(Ok(())),
+        };
+        if let Err(error) = saved {
+            println!("could not save that setting: {error}");
+        }
+    }
+
+    pub fn forget_every_hmd(&mut self) {
+        self.server.forget_every_hmd();
+    }
+
+    fn save_paired_hmds(&self) {
+        let path = config_file(PAIRED_HMDS_FILE);
+        if let Err(error) = write_keys(&path, self.server.paired_hmds()) {
+            println!(
+                "could not save the paired HMDs in {}: {error}",
+                path.display()
+            );
+        }
     }
 
     pub fn report(&self) -> Report {
@@ -84,6 +135,7 @@ impl RunningServer {
         Report {
             status: self.server.status(now),
             devices: self.server.device_status().cloned(),
+            pairing: self.server.pairing_status(),
             left_hand_tracked: tracking.left.pose.is_some(),
             right_hand_tracked: tracking.right.pose.is_some(),
             games: self.ipc.client_count(),
