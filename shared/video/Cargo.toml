@@ -4,4 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["linked"] }
 openh264 = "0.9"

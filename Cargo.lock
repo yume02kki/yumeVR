@@ -891,6 +891,7 @@ dependencies = [
 name = "yume-video"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "openh264",
 ]
 

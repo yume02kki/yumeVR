@@ -1,0 +1,39 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D picture;
+layout(set = 0, binding = 1, r8) uniform writeonly image2D brightness;
+layout(set = 0, binding = 2, rg8) uniform writeonly image2D colour;
+
+const vec3 TO_BRIGHTNESS = vec3(0.2568, 0.5041, 0.0979);
+const vec3 TO_BLUE_DIFFERENCE = vec3(-0.1482, -0.2910, 0.4392);
+const vec3 TO_RED_DIFFERENCE = vec3(0.4392, -0.3678, -0.0714);
+const float BLACK = 16.0 / 255.0;
+const float NO_COLOUR = 128.0 / 255.0;
+
+vec3 colour_at(ivec2 place) {
+    ivec2 last = textureSize(picture, 0) - 1;
+    return texelFetch(picture, min(place, last), 0).rgb;
+}
+
+void main() {
+    ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(block, imageSize(colour)))) {
+        return;
+    }
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 2; x++) {
+            ivec2 place = block * 2 + ivec2(x, y);
+            vec3 rgb = colour_at(place);
+            imageStore(brightness, place, vec4(BLACK + dot(rgb, TO_BRIGHTNESS)));
+            sum += rgb;
+        }
+    }
+    vec3 mean = sum / 4.0;
+    float blue_difference = NO_COLOUR + dot(mean, TO_BLUE_DIFFERENCE);
+    float red_difference = NO_COLOUR + dot(mean, TO_RED_DIFFERENCE);
+    imageStore(colour, block, vec4(blue_difference, red_difference, 0.0, 0.0));
+}
