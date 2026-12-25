@@ -2,17 +2,19 @@
 
 A map of the codebase. Read this before picking up any other issue.
 
-A game gives its picture to our **runtime**. The runtime passes it to the **server**, a separate program, which flattens it, compresses it and sends it over Wi-Fi. The **HMD** shows it and sends back movement, buttons and mic sound. Until the Quest app exists, the **mock** stands in for the HMD.
+A game gives its picture to our **runtime**. The runtime passes it to the **server**, a separate program, which flattens it, compresses it and sends it over Wi-Fi, together with the PC's sound. The **HMD** shows it and sends back movement, buttons and mic sound. Until the Quest app exists, the **mock** stands in for the HMD.
 
 ```mermaid
 flowchart LR
   subgraph game["Game process"]
     G[Game] --> R[yume-runtime]
   end
-  subgraph pc["Server process: yume-server"]
+  subgraph pc["Server process: yume-server, or yume-app with its window"]
     C[yume-compositor] --> V[yume-video]
+    A[yume-audio]
     N[yume-net]
     V --> N
+    A <--> N
   end
   R <-- yume-ipc --> C
   N <-- "Wi-Fi: yume-protocol" --> H["yume-mock, later yume-quest"]
@@ -27,24 +29,28 @@ flowchart LR
 | `yume-runtime` | The OpenXR library games load | common, ipc |
 | `yume-compositor` | Merges the game's images into one frame | common |
 | `yume-video` | Encoding and decoding | common |
+| `yume-audio` | Turns sound into Opus and back | none |
 
-Three programs connect the modules:
+Four programs connect the modules:
 
 | Program | What it is | May use |
 |---|---|---|
 | `yume-server` | The PC side, including game sound and the virtual mic | every module except runtime |
-| `yume-mock` | A pretend HMD for testing | common, protocol, net, video |
+| `yume-app` | The yumeVR window. It runs the server inside itself and shows its status | server, net |
+| `yume-mock` | A pretend HMD for testing | common, protocol, net, video, audio |
 | `yume-quest` | The real HMD app | common, protocol, net |
 
 Folders in the repo:
 
 ```
-shared/    common, protocol, net, video
-pc/        ipc, runtime, server, compositor
+shared/    common, protocol, net, video, audio
+pc/        ipc, runtime, server, compositor, app
 hmd/       quest, mock
 docs/
 ```
 
 `pc` and `hmd` never use each other, only `shared`.
 
-**Rules:** one job per module. Only the three programs connect modules. Everything not needed outside a module stays private. Each module can run and be tested alone, and has a one-page README.
+**Rules:** one job per module. Only the four programs connect modules. Everything not needed outside a module stays private. Each module can run and be tested alone, and has a one-page README.
+
+`yume-server` is a library with a small `main.rs`, so that `yume-app` can run the same server in a thread. `yume-app` is the only program that uses another program's code.
